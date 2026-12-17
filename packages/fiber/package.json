@@ -1,0 +1,10 @@
+{
+  "name": "@perbyte/fiber",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Typed client and helpers for the Fiber Network node (fnn) JSON-RPC API, v0.10.x.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

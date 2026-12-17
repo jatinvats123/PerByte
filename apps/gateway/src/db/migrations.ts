@@ -1,0 +1,144 @@
+// Ordered, append-only schema migrations. Never edit a shipped migration; add a new one.
+// Amounts are shannons stored as TEXT (u128 does not fit SQLite INTEGER safely).
+export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
+  {
+    id: 1,
+    name: "initial schema",
+    sql: `
+      -- Buyers are businesses that pass review (KYC) before they can route traffic.
+      CREATE TABLE buyers (
+        id            TEXT PRIMARY KEY,
+        company       TEXT NOT NULL,
+        website       TEXT NOT NULL,
+        contact_name  TEXT NOT NULL,
+        contact_email TEXT NOT NULL,
+        country       TEXT NOT NULL,
+        category      TEXT NOT NULL,
+        use_case      TEXT NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','suspended')),
+        review_note   TEXT,
+        created_at    INTEGER NOT NULL,
+        reviewed_at   INTEGER
+      );
+
+      CREATE TABLE api_keys (
+        id          TEXT PRIMARY KEY,
+        buyer_id    TEXT NOT NULL REFERENCES buyers(id),
+        prefix      TEXT NOT NULL,
+        key_hash    TEXT NOT NULL UNIQUE,
+        created_at  INTEGER NOT NULL,
+        revoked_at  INTEGER
+      );
+      CREATE INDEX api_keys_buyer ON api_keys(buyer_id);
+
+      -- Destinations a buyer may reach; patterns need admin approval.
+      CREATE TABLE allowlist (
+        buyer_id    TEXT NOT NULL REFERENCES buyers(id),
+        pattern     TEXT NOT NULL,
+        status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+        created_at  INTEGER NOT NULL,
+        PRIMARY KEY (buyer_id, pattern)
+      );
+
+      -- Buyer money: append-only ledger. Balance = SUM(amount) (top-ups positive, usage negative).
+      CREATE TABLE buyer_ledger (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        buyer_id    TEXT NOT NULL REFERENCES buyers(id),
+        kind        TEXT NOT NULL CHECK (kind IN ('topup','usage','adjustment')),
+        amount      TEXT NOT NULL,
+        bytes       INTEGER NOT NULL DEFAULT 0,
+        ref         TEXT,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX buyer_ledger_buyer ON buyer_ledger(buyer_id, created_at);
+
+      -- Fiber invoices issued by the gateway node for buyer top-ups.
+      CREATE TABLE topups (
+        payment_hash TEXT PRIMARY KEY,
+        buyer_id     TEXT NOT NULL REFERENCES buyers(id),
+        amount       TEXT NOT NULL,
+        invoice      TEXT NOT NULL,
+        status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','paid','expired','cancelled')),
+        created_at   INTEGER NOT NULL,
+        expires_at   INTEGER NOT NULL,
+        paid_at      INTEGER
+      );
+      CREATE INDEX topups_open ON topups(status, expires_at);
+
+      -- Sharers register with their Fiber node pubkey; the agent authenticates with a token.
+      CREATE TABLE sharers (
+        pubkey       TEXT PRIMARY KEY,
+        token_hash   TEXT NOT NULL,
+        country      TEXT NOT NULL,
+        status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER
+      );
+
+      -- One row per tunnel connection from a sharer agent.
+      CREATE TABLE sessions (
+        id            TEXT PRIMARY KEY,
+        sharer_pubkey TEXT NOT NULL REFERENCES sharers(pubkey),
+        country       TEXT NOT NULL,
+        started_at    INTEGER NOT NULL,
+        ended_at      INTEGER,
+        end_reason    TEXT,
+        bytes         INTEGER NOT NULL DEFAULT 0,
+        ticks_paid    INTEGER NOT NULL DEFAULT 0,
+        earned        TEXT NOT NULL DEFAULT '0'
+      );
+      CREATE INDEX sessions_sharer ON sessions(sharer_pubkey, started_at);
+
+      -- One row per buyer connection relayed through a sharer.
+      CREATE TABLE streams (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id  TEXT NOT NULL REFERENCES sessions(id),
+        buyer_id    TEXT NOT NULL REFERENCES buyers(id),
+        host        TEXT NOT NULL,
+        port        INTEGER NOT NULL,
+        category    TEXT NOT NULL,
+        opened_at   INTEGER NOT NULL,
+        closed_at   INTEGER,
+        bytes_up    INTEGER NOT NULL DEFAULT 0,
+        bytes_down  INTEGER NOT NULL DEFAULT 0,
+        close_reason TEXT
+      );
+      CREATE INDEX streams_buyer ON streams(buyer_id, opened_at);
+      CREATE INDEX streams_session ON streams(session_id);
+
+      -- Every per-tick Fiber payment from the gateway to a sharer.
+      CREATE TABLE payouts (
+        payment_hash  TEXT PRIMARY KEY,
+        session_id    TEXT NOT NULL REFERENCES sessions(id),
+        sharer_pubkey TEXT NOT NULL,
+        seq           INTEGER NOT NULL,
+        amount        TEXT NOT NULL,
+        fee           TEXT,
+        status        TEXT NOT NULL CHECK (status IN ('sending','success','failed')),
+        error         TEXT,
+        latency_ms    INTEGER,
+        created_at    INTEGER NOT NULL,
+        settled_at    INTEGER,
+        UNIQUE (session_id, seq)
+      );
+      CREATE INDEX payouts_sharer ON payouts(sharer_pubkey, created_at);
+    `,
+  },
+  {
+    id: 2,
+    name: "running buyer balances",
+    // Billing flushes every second per active buyer; summing the whole ledger each time grows
+    // without bound. The ledger stays the source of truth; this is its running total, updated
+    // in the same transaction as every ledger insert. The backfill casts to INTEGER, which is
+    // exact for any balance below 9.2e18 shannons (about 92 billion CKB, above total supply).
+    sql: `
+      CREATE TABLE buyer_balances (
+        buyer_id    TEXT PRIMARY KEY REFERENCES buyers(id),
+        amount      TEXT NOT NULL,
+        updated_at  INTEGER NOT NULL
+      );
+      INSERT INTO buyer_balances (buyer_id, amount, updated_at)
+        SELECT buyer_id, CAST(SUM(CAST(amount AS INTEGER)) AS TEXT), MAX(created_at) FROM buyer_ledger GROUP BY buyer_id;
+    `,
+  },
+];

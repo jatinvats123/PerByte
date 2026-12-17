@@ -1,0 +1,39 @@
+{
+  "name": "perbyte",
+  "private": true,
+  "version": "0.1.0",
+  "description": "PerByte Share: get paid for every megabyte of home bandwidth you share, settled instantly over Fiber Network.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "nodes:setup": "tsx scripts/setup-nodes.ts",
+    "nodes:start": "sh scripts/start-nodes.sh",
+    "nodes:start:wsl": "wsl.exe -d docker-desktop -- sh /mnt/host/c/Users/jatin/seeker/hacksss/perbyte/scripts/start-nodes.sh",
+    "nodes:bootstrap": "tsx scripts/bootstrap-channels.ts",
+    "gateway": "npm run start -w @perbyte/gateway",
+    "sharer": "npm run start -w @perbyte/sharer-agent",
+    "web": "npm run dev -w @perbyte/web",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/web",
+    "test": "node --import tsx --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
+    "dev:buyer": "tsx scripts/dev-buyer.ts",
+    "dev:pay": "tsx scripts/pay-invoice.ts",
+    "dev:traffic": "tsx scripts/traffic.ts",
+    "nodes:start:wsl:local": "wsl.exe -d docker-desktop -- sh -c \"PERBYTE_NODES='sharer wallet' sh /mnt/host/c/Users/jatin/seeker/hacksss/perbyte/scripts/start-nodes.sh\"",
+    "nodes:identity": "tsx scripts/node-identity.ts",
+    "deploy": "tsx scripts/deploy.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@ckb-ccc/core": "1.25.0"
+  },
+  "overrides": {
+    "vite": "^6.4.6"
+  }
+}

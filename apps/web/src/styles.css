@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/*
+  PerByte design tokens.
+  One accent (Fiber green), zinc neutrals, light + dark from prefers-color-scheme.
+  Shape system: controls (buttons, inputs, pills) 8px; panels 14px. Nothing else.
+*/
+:root {
+  --bg: #f7f8f7;
+  --surface: #ffffff;
+  --surface-2: #f0f2f1;
+  --line: #e1e5e3;
+  --line-strong: #cdd3d0;
+  --text: #121614;
+  --text-2: #4a524e;
+  --text-3: #6b736f;
+  --accent: #127a5a;
+  --accent-hover: #0e6649;
+  --accent-soft: #e3f2ec;
+  --accent-ink: #f4f7f5;
+  --warn: #9a5b00;
+  --warn-soft: #fbf0dd;
+  --danger: #b4232f;
+  --danger-soft: #fbe6e7;
+  --shadow: 0 1px 2px rgb(18 40 30 / 0.05), 0 8px 24px -12px rgb(18 40 30 / 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0f0e;
+    --surface: #141716;
+    --surface-2: #1b1f1d;
+    --line: #262b29;
+    --line-strong: #343a37;
+    --text: #edf0ee;
+    --text-2: #b3bbb7;
+    --text-3: #8b938f;
+    --accent: #3fbf8f;
+    --accent-hover: #5fd0a4;
+    --accent-soft: #11291f;
+    --accent-ink: #07130e;
+    --warn: #e5a54a;
+    --warn-soft: #2a1e0c;
+    --danger: #f07a83;
+    --danger-soft: #2c1215;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -12px rgb(0 0 0 / 0.5);
+  }
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-2);
+  --color-ink-3: var(--text-3);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-ink: var(--accent-ink);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --radius-control: 8px;
+  --radius-panel: 14px;
+  --shadow-panel: var(--shadow);
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+
+.skeleton {
+  border-radius: var(--radius-control);
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--line) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

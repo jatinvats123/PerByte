@@ -1,0 +1,24 @@
+{
+  "name": "@perbyte/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PerByte gateway: verified buyers in, consented sharer bandwidth out, sharers paid per MiB over Fiber.",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.0",
+    "@perbyte/fiber": "*",
+    "@perbyte/protocol": "*",
+    "hono": "^4.9.0",
+    "pino": "^9.9.0",
+    "ws": "^8.18.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.0",
+    "pino-pretty": "^13.1.0"
+  }
+}

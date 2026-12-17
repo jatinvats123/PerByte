@@ -1,0 +1,93 @@
+// In-memory stand-in for a set of Fiber nodes, for tests. It models the parts PerByte relies
+// on: invoices with status, payments that settle (or fail) after a delay, and node identity.
+// Real-node behaviour is covered by scripts/ against testnet; this keeps the suite fast and offline.
+import crypto from "node:crypto";
+import { toHex, hexToBigInt, FiberRpcError, type Hash256, type Hex } from "@perbyte/fiber";
+
+interface FakeInvoice {
+  owner: string;
+  amount: bigint;
+  currency: string;
+  status: "Open" | "Paid" | "Expired" | "Cancelled";
+  expiresAt: number;
+}
+
+export class FakeFiberNetwork {
+  readonly invoices = new Map<string, FakeInvoice>();
+  readonly payments = new Map<string, { status: "Inflight" | "Success" | "Failed"; error?: string }>();
+  /** When true, every payment fails (simulates a payer that stopped paying / no route). */
+  failPayments = false;
+  /** Simulated payment settlement time. */
+  latencyMs = 5;
+
+  node(name: string, pubkey = "02" + crypto.createHash("sha256").update(name).digest("hex")) {
+    const net = this;
+    const invoiceString = (hash: string) => `fibt1fake${hash.slice(2)}`;
+    const hashOf = (invoice: string): Hash256 => {
+      if (!invoice.startsWith("fibt1fake")) throw new FiberRpcError(name, "parse_invoice", -32602, "invalid invoice", null);
+      return ("0x" + invoice.slice(9)) as Hash256;
+    };
+    const current = (hash: string) => {
+      const inv = net.invoices.get(hash);
+      if (!inv) throw new FiberRpcError(name, "get_invoice", -32000, "invoice not found", null);
+      if (inv.status === "Open" && Date.now() > inv.expiresAt) inv.status = "Expired";
+      return inv;
+    };
+    return {
+      pubkey,
+      async nodeInfo() {
+        return { version: "fake", pubkey, channel_count: "0x1", peers_count: "0x1" } as never;
+      },
+      async listChannels() {
+        return [];
+      },
+      async newInvoice(p: { amount: Hex; currency: string; expiry?: Hex }) {
+        const hash = ("0x" + crypto.randomBytes(32).toString("hex")) as Hash256;
+        const expiry = p.expiry ? Number(hexToBigInt(p.expiry)) : 3600;
+        net.invoices.set(hash, { owner: name, amount: hexToBigInt(p.amount), currency: p.currency, status: "Open", expiresAt: Date.now() + expiry * 1000 });
+        return { invoice_address: invoiceString(hash), invoice: { currency: p.currency, amount: p.amount, data: { timestamp: toHex(Date.now()), payment_hash: hash, attrs: [] } } } as never;
+      },
+      async parseInvoice(invoice: string) {
+        const hash = hashOf(invoice);
+        const inv = current(hash);
+        return { currency: inv.currency, amount: toHex(inv.amount), data: { timestamp: "0x0", payment_hash: hash, attrs: [] } } as never;
+      },
+      async getInvoice(hash: Hash256) {
+        const inv = current(hash);
+        return { invoice_address: invoiceString(hash), invoice: {} as never, status: inv.status } as never;
+      },
+      async cancelInvoice(hash: Hash256) {
+        const inv = current(hash);
+        if (inv.status === "Open") inv.status = "Cancelled";
+        return {} as never;
+      },
+      async sendPayment(p: { invoice?: string }) {
+        const hash = hashOf(p.invoice ?? "");
+        const inv = current(hash);
+        if (inv.status !== "Open") throw new FiberRpcError(name, "send_payment", -32000, `invoice is ${inv.status}`, null);
+        net.payments.set(hash, { status: "Inflight" });
+        setTimeout(() => {
+          if (net.failPayments) {
+            net.payments.set(hash, { status: "Failed", error: "no path found" });
+          } else {
+            inv.status = "Paid";
+            net.payments.set(hash, { status: "Success" });
+          }
+        }, net.latencyMs);
+        return { payment_hash: hash, status: "Inflight", fee: "0x0", created_at: toHex(Date.now()), last_updated_at: toHex(Date.now()) } as never;
+      },
+      async getPayment(hash: Hash256) {
+        const pay = net.payments.get(hash);
+        if (!pay) throw new FiberRpcError(name, "get_payment", -32000, "payment not found", null);
+        return { payment_hash: hash, status: pay.status, failed_error: pay.error ?? null, fee: "0x0", created_at: "0x0", last_updated_at: "0x0" } as never;
+      },
+    };
+  }
+
+  /** Pays an invoice from outside the system (a buyer's own wallet). */
+  payExternal(invoice: string) {
+    const inv = this.invoices.get("0x" + invoice.slice(9));
+    if (!inv || inv.status !== "Open") throw new Error("cannot pay");
+    inv.status = "Paid";
+  }
+}

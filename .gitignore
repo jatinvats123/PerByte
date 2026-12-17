@@ -1,0 +1,9 @@
+node_modules/
+dist/
+runtime/
+.nodes/
+logs/
+data/
+*.db
+*.db-*
+.env

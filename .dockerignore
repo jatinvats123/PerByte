@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+.nodes
+runtime
+data
+logs
+**/*.db
+**/*.db-*
+**/.env
+.claude

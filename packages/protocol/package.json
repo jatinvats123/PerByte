@@ -1,0 +1,13 @@
+{
+  "name": "@perbyte/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sharer agent <-> gateway tunnel protocol, tick accounting and policy matching for PerByte.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "zod": "^4.1.0"
+  }
+}

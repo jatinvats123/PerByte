@@ -1,0 +1,256 @@
+// Typed client for the gateway API and the sharer's local agent.
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(base: string, method: string, path: string, opts: { body?: unknown; token?: string | null } = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(base + path, {
+      method,
+      headers: {
+        ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      },
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    });
+  } catch {
+    throw new ApiError(0, "unreachable", base === AGENT ? "The PerByte agent on this computer is not running." : "Cannot reach the PerByte gateway.");
+  }
+  const json = (await res.json().catch(() => ({}))) as { error?: string; message?: string; details?: unknown };
+  if (!res.ok) throw new ApiError(res.status, json.error ?? "error", json.message ?? humanError(json.error, res.status), json.details);
+  return json as T;
+}
+
+function humanError(code: string | undefined, status: number): string {
+  switch (code) {
+    case "unauthorized": return "That key was not accepted.";
+    case "invalid_request": return "Some fields need attention.";
+    case "invalid_patterns": return "Some destinations are not valid domains.";
+    case "not_found": return "Not found.";
+    case "admin_disabled": return "Admin access is disabled on this gateway.";
+    default: return code?.startsWith("buyer_") ? `This account is ${code.slice(6)}.` : `Request failed (${status}).`;
+  }
+}
+
+/** The web app is served by the gateway's own origin (dev: Vite proxies /api to it). */
+const GATEWAY = "";
+/**
+ * The sharer agent runs on the visitor's own computer. In development Vite proxies /agent to it;
+ * a deployed site talks to it directly on loopback (the agent allows the gateway's origin).
+ */
+export const AGENT: string = import.meta.env.VITE_AGENT_URL ?? (import.meta.env.DEV ? "/agent" : "http://127.0.0.1:7777");
+
+// ── Gateway types ──────────────────────────────────────────────────────────
+export interface PaymentTerms {
+  tickBytes: number;
+  pricePerTick: string;
+  creditTicks: number;
+  prepayTicks: number;
+  cutoffMs: number;
+  currency: string;
+}
+
+export interface NetworkStats {
+  sharersOnline: number;
+  sharersAvailable: number;
+  byCountry: Record<string, number>;
+  pricing: { sharerPerMiB: string; buyerPerMiB: string; currency: string };
+  proxy: ProxyAddress;
+  hub: string | null;
+}
+
+export interface Health {
+  ok: boolean;
+  fiber: { ok: boolean; version?: string; pubkey?: string; channels?: number; peers?: number; error?: string };
+  sharersOnline: number;
+  terms: PaymentTerms;
+}
+
+export interface BuyerMe {
+  id: string;
+  company: string;
+  category: string;
+  balance: string;
+  pricePerMiB: string;
+  allowlist: { approved: string[]; pending: string[] };
+  last24h: { streams: number; bytes: number };
+  proxy: ProxyAddress;
+}
+
+export interface ProxyAddress {
+  scheme: "http" | "https";
+  host: string;
+  port: number;
+}
+
+export interface StreamRow {
+  id: number;
+  host: string;
+  port: number;
+  opened_at: number;
+  closed_at: number | null;
+  bytes_up: number;
+  bytes_down: number;
+  close_reason: string | null;
+}
+
+export interface LedgerRow {
+  kind: "topup" | "usage" | "adjustment";
+  amount: string;
+  bytes: number;
+  ref: string | null;
+  created_at: number;
+}
+
+export interface Topup {
+  payment_hash: string;
+  amount: string;
+  invoice: string;
+  status: "open" | "paid" | "expired" | "cancelled";
+  created_at: number;
+  expires_at: number;
+  paid_at: number | null;
+}
+
+export interface BuyerSignup {
+  company: string;
+  website: string;
+  contactName: string;
+  contactEmail: string;
+  country: string;
+  category: string;
+  useCase: string;
+  patterns: string[];
+}
+
+export interface AdminBuyer {
+  id: string;
+  company: string;
+  website: string;
+  contact_name: string;
+  contact_email: string;
+  country: string;
+  category: string;
+  use_case: string;
+  status: "pending" | "approved" | "rejected" | "suspended";
+  review_note: string | null;
+  created_at: number;
+  reviewed_at: number | null;
+  patterns: { approved: string[]; pending: string[] };
+}
+
+export interface AdminOverview {
+  sharers: {
+    session: string;
+    pubkey: string;
+    country: string;
+    paused: boolean;
+    reason: string | null;
+    streams: number;
+    bytes: number;
+    ticksPaid: number;
+    earned: string;
+    since: number;
+  }[];
+  /** amount and fees: shannons as decimal strings. */
+  payouts: { paid: number; failed: number; refused: number; amount: string; fees: string; p50: number | null; p95: number | null };
+  buyers: { status: string; n: number }[];
+  /** Gateway channel balances, shannons as decimal strings. ticksLeft: sharer ticks it can still pay. */
+  liquidity: { ok: true; spendable: string; receivable: string; channels: number; ticksLeft: number } | { ok: false; error: string };
+  buyerBalances: string;
+}
+
+export const gateway = {
+  health: () => request<Health>(GATEWAY, "GET", "/health"),
+  network: () => request<NetworkStats>(GATEWAY, "GET", "/api/network"),
+  signup: (b: BuyerSignup) => request<{ id: string; status: string }>(GATEWAY, "POST", "/api/buyers", { body: b }),
+  me: (key: string) => request<BuyerMe>(GATEWAY, "GET", "/api/buyer/me", { token: key }),
+  streams: (key: string) => request<StreamRow[]>(GATEWAY, "GET", "/api/buyer/streams", { token: key }),
+  ledger: (key: string) => request<LedgerRow[]>(GATEWAY, "GET", "/api/buyer/ledger", { token: key }),
+  topups: (key: string) => request<Topup[]>(GATEWAY, "GET", "/api/buyer/topups", { token: key }),
+  rotateKey: (key: string) => request<{ apiKey: string; prefix: string }>(GATEWAY, "POST", "/api/buyer/keys/rotate", { token: key }),
+  createTopup: (key: string, amount: bigint) => request<Topup>(GATEWAY, "POST", "/api/buyer/topups", { token: key, body: { amount: amount.toString() } }),
+  topup: (key: string, hash: string) => request<Topup>(GATEWAY, "GET", `/api/buyer/topups/${hash}`, { token: key }),
+  admin: {
+    buyers: (token: string | null, status?: string) => request<AdminBuyer[]>(GATEWAY, "GET", `/api/admin/buyers${status ? `?status=${status}` : ""}`, { token }),
+    review: (token: string | null, id: string, status: "approved" | "rejected" | "suspended", note?: string) =>
+      request<{ id: string; status: string; apiKey: string | null }>(GATEWAY, "POST", `/api/admin/buyers/${id}/review`, { token, body: { status, note } }),
+    overview: (token: string | null) => request<AdminOverview>(GATEWAY, "GET", "/api/admin/overview", { token }),
+  },
+};
+
+// ── Agent types ────────────────────────────────────────────────────────────
+export interface SharingSettings {
+  dailyCapBytes: number;
+  allowedHours: number[];
+  timezone: string;
+  blockedCategories: string[];
+  maxStreams: number;
+}
+
+export interface AgentStatus {
+  enabled: boolean;
+  pubkey: string;
+  country: string;
+  gateway: { url: string; state: "idle" | "connecting" | "connected" | "rejected" | "backoff"; error: string | null };
+  session: {
+    sessionId: string;
+    connectedAt: number;
+    terms: PaymentTerms;
+    paused: boolean;
+    pauseReason: string | null;
+    activeStreams: number;
+    bytesServed: number;
+    ticksIssued: number;
+    ticksPaid: number;
+    allowanceBytes: number;
+    lastPaymentMs: number | null;
+  } | null;
+  settings: SharingSettings;
+  usage: { today: number; cap: number };
+  earnings: { todayShannons: string; todayTicks: number; totalShannons: string; totalTicks: number };
+}
+
+export interface ActivityRow {
+  id: number;
+  host: string;
+  port: number;
+  category: string;
+  buyer_ref: string;
+  opened_at: number;
+  closed_at: number | null;
+  bytes: number;
+  outcome: string | null;
+}
+
+export interface EarningRow {
+  payment_hash: string;
+  seq: number;
+  amount: string;
+  status: "open" | "paid" | "expired";
+  created_at: number;
+  paid_at: number | null;
+}
+
+export interface AgentWallet {
+  ok: boolean;
+  pubkey: string;
+  channels: { id: string; peer: string; local: string; remote: string }[];
+  spendable: string;
+  receivable: string;
+}
+
+export const agent = {
+  status: () => request<AgentStatus>(AGENT, "GET", "/api/status"),
+  setEnabled: (enabled: boolean) => request<AgentStatus>(AGENT, "PUT", "/api/enabled", { body: { enabled } }),
+  saveSettings: (s: Partial<SharingSettings>) => request<AgentStatus>(AGENT, "PUT", "/api/settings", { body: s }),
+  activity: (limit = 100) => request<ActivityRow[]>(AGENT, "GET", `/api/activity?limit=${limit}`),
+  earnings: (limit = 50) => request<EarningRow[]>(AGENT, "GET", `/api/earnings?limit=${limit}`),
+  wallet: () => request<AgentWallet>(AGENT, "GET", "/api/wallet"),
+  eventsUrl: `${AGENT}/api/events`,
+};

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "apps/gateway/src",
+    "apps/gateway/test",
+    "apps/sharer-agent/src",
+    "apps/sharer-agent/test",
+    "scripts/**/*.ts"
+  ]
+}
