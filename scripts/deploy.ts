@@ -1,8 +1,9 @@
-// Deploys PerByte to one Linux server you control (x86_64, Docker Engine + Compose v2), over SSH.
+// Deploys PerByte to one Ubuntu/Debian server you control (x86_64 or ARM64), over SSH.
+// Installs Docker and opens the host firewall for PerByte's ports if needed.
 // Nothing goes through GitHub: the source is streamed to the server with tar over ssh, and the
 // images are built there.
 //
-//   npm run deploy -- --host root@203.0.113.7 --email you@example.com [--domain perbyte.example.com]
+//   npm run deploy -- --host root@203.0.113.7 [--domain perbyte.example.com]
 //                     [--identity ~/.ssh/id_ed25519] [--move-local] [--dir perbyte]
 //
 //   --domain      Public hostname (DNS A record -> server). Default: <ip-with-dashes>.sslip.io.
@@ -35,14 +36,17 @@ const { values: a } = parseArgs({
     "move-local": { type: "boolean", default: false },
   },
 });
-if (!a.host || !a.email) {
-  console.error("usage: npm run deploy -- --host user@server --email you@example.com [--domain name] [--identity key] [--move-local]");
+if (!a.host) {
+  console.error("usage: npm run deploy -- --host user@server [--domain name] [--identity key] [--move-local]");
   process.exit(2);
 }
 const host = a.host;
 const dir = a.dir!;
 if (!/^[\w.~/-]+$/.test(dir)) throw new Error("--dir: letters, digits and . _ ~ / - only");
-if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a.email)) throw new Error("--email does not look like an e-mail address");
+// Optional Let's Encrypt account contact (it no longer sends expiry e-mails). Read from the environment
+// so it never has to appear on a command line.
+const acmeEmail = a.email ?? process.env.PERBYTE_ACME_EMAIL ?? "";
+if (acmeEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(acmeEmail)) throw new Error("ACME e-mail does not look like an e-mail address");
 
 const sshArgs = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ...(a.identity ? ["-i", a.identity] : []), host];
 const step = (s: string) => console.log(`\n── ${s}`);
@@ -75,13 +79,33 @@ const portOpen = (port: number) =>
 
 // ── 1. Server checks ─────────────────────────────────────────────────────────
 step(`Checking ${host}`);
-const facts = await remote("uname -m; docker compose version --short 2>/dev/null || echo none; test -f " + `${dir}/deploy/.env` + " && echo has-env || echo no-env", { capture: true });
-const [arch, compose, envState] = facts.split("\n").map((s) => s.trim());
-if (arch !== "x86_64") throw new Error(`server is ${arch}; the Fiber node image is x86_64 only`);
+const facts = await remote("uname -m; id -u; test -f " + `${dir}/deploy/.env` + " && echo has-env || echo no-env", { capture: true });
+const [arch, uid, envState] = facts.split("\n").map((s) => s.trim());
+if (arch !== "x86_64" && arch !== "aarch64") throw new Error(`server is ${arch}; Fiber publishes builds for x86_64 and aarch64 only`);
+// Non-root users (e.g. `ubuntu` on Oracle Cloud) run Docker and system changes through sudo.
+const sudo = uid === "0" ? "" : "sudo ";
+const dk = `${sudo}docker`;
+
+let compose = await remote(`${dk} compose version --short 2>/dev/null || echo none`, { capture: true });
 if (compose === "none") {
-  throw new Error("Docker Compose v2 is not installed on the server. On Ubuntu/Debian: https://docs.docker.com/engine/install/ then re-run.");
+  step("Installing Docker (Ubuntu/Debian packages)");
+  await remote(
+    `${sudo}apt-get update -qq && (${sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 || ${sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-plugin) && ${sudo}systemctl enable --now docker`,
+  );
+  compose = await remote(`${dk} compose version --short`, { capture: true });
 }
-console.log(`x86_64, Docker Compose ${compose}`);
+console.log(`${arch}, Docker Compose ${compose}`);
+
+// Small servers (2 GB) can run out of memory during the first image build: add a 2 GB swap file once.
+await remote(
+  `if [ "$(awk '/MemTotal/{print $2}' /proc/meminfo)" -lt 3500000 ] && ! ${sudo}swapon --show | grep -q /swapfile; then ${sudo}fallocate -l 2G /swapfile && ${sudo}chmod 600 /swapfile && ${sudo}mkswap /swapfile >/dev/null && ${sudo}swapon /swapfile && (grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | ${sudo}tee -a /etc/fstab >/dev/null) && echo 'added 2 GB swap'; fi`,
+);
+
+// Some images (Oracle Cloud's Ubuntu) ship iptables rules that reject everything but SSH.
+// Allow PerByte's public ports and keep the rules across reboots when netfilter-persistent exists.
+await remote(
+  `for p in 80/tcp 443/tcp 443/udp 8238/tcp 8890/tcp; do ${sudo}iptables -C INPUT -p \${p#*/} --dport \${p%/*} -j ACCEPT 2>/dev/null || ${sudo}iptables -I INPUT 1 -p \${p#*/} --dport \${p%/*} -j ACCEPT; done; command -v netfilter-persistent >/dev/null && ${sudo}netfilter-persistent save >/dev/null 2>&1; true`,
+);
 
 const sshHost = host.includes("@") ? host.split("@")[1]! : host;
 const ip = net.isIP(sshHost) ? sshHost : (await dns.lookup(sshHost, { family: 4 })).address;
@@ -109,17 +133,17 @@ if (a["move-local"]) {
   if (running.length) {
     throw new Error(`Stop these first (a node must never run in two places, or its channels can be lost):\n  - ${running.join("\n  - ")}`);
   }
-  const vols = await remote("docker volume ls -q", { capture: true });
+  const vols = await remote(`${dk} volume ls -q`, { capture: true });
   for (const v of ["perbyte_hub-node", "perbyte_gateway-node", "perbyte_gateway-data"]) {
     if (vols.split("\n").includes(v)) throw new Error(`server already has volume ${v}; refusing to overwrite node data`);
   }
   const into = (vol: string, sub = "") =>
-    `docker volume create ${vol} >/dev/null && docker run --rm -i -v ${vol}:/data debian:bookworm-slim sh -c 'tar -xzf - -C /data${sub} && chown -R 1000:1000 /data'`;
+    `${dk} volume create --label com.docker.compose.project=perbyte --label com.docker.compose.volume=${vol.replace(/^perbyte_/, "")} ${vol} >/dev/null && ${dk} run --rm -i -v ${vol}:/data debian:bookworm-slim sh -c 'tar -xzf - -C /data${sub} && chown -R 1000:1000 /data'`;
   await shipTar(["."], into("perbyte_hub-node"), path.join(root, ".nodes", "hub"), ["./config.yml"]);
   await shipTar(["."], into("perbyte_gateway-node"), path.join(root, ".nodes", "gateway"), ["./config.yml"]);
-  if (fs.existsSync(path.join(root, "data", "gateway.db"))) {
-    await shipTar(["gateway.db"], into("perbyte_gateway-data"), path.join(root, "data"));
-  }
+  // The database and its write-ahead log: a process stopped without a clean close keeps recent rows in -wal.
+  const dbFiles = ["gateway.db", "gateway.db-wal", "gateway.db-shm"].filter((f) => fs.existsSync(path.join(root, "data", f)));
+  if (dbFiles.length) await shipTar(dbFiles, into("perbyte_gateway-data"), path.join(root, "data"));
   const stamp = new Date().toISOString().slice(0, 10);
   for (const n of ["gateway", "hub"]) {
     fs.renameSync(path.join(root, ".nodes", n), path.join(root, ".nodes", `moved-to-server-${n}-${stamp}`));
@@ -144,7 +168,7 @@ if (envState === "no-env") {
   const hubAddr = hubPubkey ? `/ip4/${ip}/tcp/8238/p2p/${await peerIdFromPubkey(hubPubkey)}` : "";
   const env = [
     `PERBYTE_DOMAIN=${domain}`,
-    `ACME_EMAIL=${a.email}`,
+    `ACME_EMAIL=${acmeEmail}`,
     `PERBYTE_ADMIN_TOKEN=${adminToken}`,
     `FIBER_SECRET_KEY_PASSWORD=${fiberPassword}`,
     `PERBYTE_PUBLIC_HUB_ADDR=${hubAddr}`,
@@ -160,7 +184,7 @@ if (envState === "no-env") {
 
 // ── 5. Build and start ──────────────────────────────────────────────────────
 step("Building and starting (first build takes several minutes)");
-await remote(`cd ${dir} && docker compose -f deploy/compose.yml up -d --build --remove-orphans`);
+await remote(`cd ${dir} && ${dk} compose -f deploy/compose.yml up -d --build --remove-orphans`);
 
 // ── 6. Hub address for fresh nodes ──────────────────────────────────────────
 const currentHub = await remote(`grep '^PERBYTE_PUBLIC_HUB_ADDR=' ${dir}/deploy/.env | cut -d= -f2-`, { capture: true });
@@ -169,7 +193,7 @@ if (!currentHub) {
   let pubkey = "";
   for (let i = 0; i < 60 && !pubkey; i++) {
     const out = await remote(
-      `cd ${dir} && docker compose -f deploy/compose.yml exec -T node curl -s -X POST http://127.0.0.1:8237 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"node_info","params":[]}' || true`,
+      `cd ${dir} && ${dk} compose -f deploy/compose.yml exec -T node curl -s -X POST http://127.0.0.1:8237 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"node_info","params":[]}' || true`,
       { capture: true },
     );
     pubkey = /"pubkey"\s*:\s*"(0x)?([0-9a-fA-F]{66})"/.exec(out)?.[2] ?? "";
@@ -177,7 +201,7 @@ if (!currentHub) {
   }
   if (!pubkey) throw new Error("hub node did not answer; check: docker compose -f deploy/compose.yml logs node");
   const hubAddr = `/ip4/${ip}/tcp/8238/p2p/${await peerIdFromPubkey(pubkey)}`;
-  await remote(`sed -i 's#^PERBYTE_PUBLIC_HUB_ADDR=.*#PERBYTE_PUBLIC_HUB_ADDR=${hubAddr}#' ${dir}/deploy/.env && cd ${dir} && docker compose -f deploy/compose.yml up -d gateway`);
+  await remote(`sed -i 's#^PERBYTE_PUBLIC_HUB_ADDR=.*#PERBYTE_PUBLIC_HUB_ADDR=${hubAddr}#' ${dir}/deploy/.env && cd ${dir} && ${dk} compose -f deploy/compose.yml up -d gateway`);
   console.log("fresh nodes have no CKB yet: fund them from https://faucet.nervos.org/ and open channels before sharers can be paid.");
 }
 
@@ -185,7 +209,8 @@ if (!currentHub) {
 step(`Waiting for https://${domain}/health`);
 let health: { ok?: boolean; fiber?: { version?: string } } | null = null;
 for (let i = 0; i < 60 && !health?.ok; i++) {
-  health = await fetch(`https://${domain}/health`).then((r) => r.json() as Promise<typeof health>, () => null);
+  // During a restart Caddy answers 502 with an empty body: treat anything unparsable as "not yet".
+  health = await fetch(`https://${domain}/health`).then((r) => r.json() as Promise<typeof health>).catch(() => null);
   if (!health?.ok) await new Promise((r) => setTimeout(r, 5000));
 }
 if (!health?.ok) {

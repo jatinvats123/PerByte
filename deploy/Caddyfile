@@ -1,7 +1,7 @@
 # Public front door: HTTPS for the website, the API and the sharer tunnel.
 # Caddy obtains and renews the certificate; the gateway reuses it for the buyer proxy (port 8890).
 {
-	email {$ACME_EMAIL}
+	# No ACME account e-mail: Let's Encrypt issues certificates without one.
 	# Pinned so the certificate path the gateway reads is stable.
 	acme_ca https://acme-v02.api.letsencrypt.org/directory
 }

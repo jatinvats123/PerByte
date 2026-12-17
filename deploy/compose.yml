@@ -69,7 +69,7 @@ services:
     image: perbyte-web
     environment:
       PERBYTE_DOMAIN: ${PERBYTE_DOMAIN:?set in deploy/.env}
-      ACME_EMAIL: ${ACME_EMAIL:?set in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     volumes:
       - caddy-data:/data
       - caddy-config:/config

@@ -17,6 +17,8 @@ export class FakeFiberNetwork {
   readonly payments = new Map<string, { status: "Inflight" | "Success" | "Failed"; error?: string }>();
   /** When true, every payment fails (simulates a payer that stopped paying / no route). */
   failPayments = false;
+  /** The next N send_payment calls fail the way fnn does before it knows a route (an RPC error). */
+  noRouteRpcErrors = 0;
   /** Simulated payment settlement time. */
   latencyMs = 5;
 
@@ -65,6 +67,10 @@ export class FakeFiberNetwork {
         const hash = hashOf(p.invoice ?? "");
         const inv = current(hash);
         if (inv.status !== "Open") throw new FiberRpcError(name, "send_payment", -32000, `invoice is ${inv.status}`, null);
+        if (net.noRouteRpcErrors > 0) {
+          net.noRouteRpcErrors -= 1;
+          throw new FiberRpcError(name, "send_payment", -32000, "Send payment error: Failed to build route, PathFind error: no path found", null);
+        }
         net.payments.set(hash, { status: "Inflight" });
         setTimeout(() => {
           if (net.failPayments) {

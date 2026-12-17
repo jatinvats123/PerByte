@@ -39,9 +39,10 @@ async function echoServer(): Promise<number> {
   return (server.address() as net.AddressInfo).port;
 }
 
-async function setup(opts: { failPayments?: boolean; staleInvoiceMs?: number; cutoffMs?: number; env?: Record<string, string> } = {}) {
+async function setup(opts: { failPayments?: boolean; noRouteRpcErrors?: number; staleInvoiceMs?: number; cutoffMs?: number; env?: Record<string, string> } = {}) {
   const fiber = new FakeFiberNetwork();
   fiber.failPayments = opts.failPayments ?? false;
+  fiber.noRouteRpcErrors = opts.noRouteRpcErrors ?? 0;
   const gatewayNode = fiber.node("gateway");
   const sharerNode = fiber.node("sharer");
   const config = loadConfig({
@@ -241,6 +242,15 @@ test("after a payment outage the sharer re-invoices and service resumes", async 
   const again = await connectVia(gw.proxyPort, "echo.example:443", apiKey);
   assert.equal(again.status, 200);
   again.socket.destroy();
+});
+
+test("a sharer that just reconnected is paid once its route appears", async () => {
+  // fnn reports "no path found" as an RPC error until the hub's channel update reaches the gateway node.
+  const { gw, tunnel, fiber } = await setup({ noRouteRpcErrors: 4 });
+  await until(() => tunnel.session && tunnel.session.ledger.ticksPaid >= PREPAY, "prepaid ticks paid after retries", 20_000);
+  assert.equal(fiber.noRouteRpcErrors, 0);
+  const failed = gw.db.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'failed'").get() as { n: number };
+  assert.equal(failed.n, 0);
 });
 
 test("a sharer briefly waiting for a tick payment still takes new connections", async () => {

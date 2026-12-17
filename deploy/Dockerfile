@@ -45,12 +45,19 @@ USER 1000:1000
 # ── Fiber node (fnn), official release, checksum-verified ────────────────────
 FROM debian:bookworm-slim AS fnn
 ARG FNN_VERSION=v0.10.1
-# sha256 published with the release on github.com/nervosnetwork/fiber
-ARG FNN_SHA256=a60206ba5f7056ba939cb889c9468f9892f9279c4e735ff3cdd555a692586bd7
+# Official portable builds; sha256 as published with the release on github.com/nervosnetwork/fiber
+ARG FNN_SHA256_AMD64=a60206ba5f7056ba939cb889c9468f9892f9279c4e735ff3cdd555a692586bd7
+ARG FNN_SHA256_ARM64=015241859f52abfd3d3c3debb4081f879b97fca73700ec007488c1468e34e06b
+ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/fnn.tgz "https://github.com/nervosnetwork/fiber/releases/download/${FNN_VERSION}/fnn_${FNN_VERSION}-x86_64-linux-portable.tar.gz" \
+ && case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) FNN_ARCH=x86_64; FNN_SHA256="$FNN_SHA256_AMD64" ;; \
+      arm64) FNN_ARCH=aarch64; FNN_SHA256="$FNN_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/fnn.tgz "https://github.com/nervosnetwork/fiber/releases/download/${FNN_VERSION}/fnn_${FNN_VERSION}-${FNN_ARCH}-linux-portable.tar.gz" \
  && echo "${FNN_SHA256}  /tmp/fnn.tgz" | sha256sum -c - \
  && mkdir -p /opt/fnn && tar -xzf /tmp/fnn.tgz -C /opt/fnn && rm /tmp/fnn.tgz \
  && FNN_BIN="$(find /opt/fnn -type f -name fnn | head -n1)" && ln -s "$FNN_BIN" /usr/local/bin/fnn \

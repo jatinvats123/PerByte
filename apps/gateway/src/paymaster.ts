@@ -35,7 +35,10 @@ interface Pending {
 }
 
 /** A failed payment is retried this many times (routing hiccups are usually transient). */
-const MAX_ATTEMPTS = 4;
+const MAX_ATTEMPTS = 6; // backoff 0.5 s, 1, 2, 4, 8: about 15 s for a route to appear
+/** Fiber reports "no route yet" as an RPC error; right after a sharer's node reconnects to the hub the
+ * channel update can take seconds to reach this node, so these are worth retrying. */
+const ROUTE_NOT_READY = /build (payment )?route|no path found|PathFind/i;
 
 export interface PayoutStats {
   paid: number;
@@ -128,7 +131,8 @@ export class Paymaster {
       "INSERT OR IGNORE INTO payouts (payment_hash, session_id, sharer_pubkey, seq, amount, status, created_at) VALUES (?, ?, ?, ?, ?, 'sending', ?)",
     ).run(p.paymentHash, session.id, session.pubkey, p.seq, p.amount.toString(), started);
     let result: PaymentResult;
-    /** RPC-level rejections (invoice cancelled, expired, already paid) are final; routing failures are retried. */
+    /** RPC-level rejections (invoice cancelled, expired, already paid) are final; routing failures, including
+     * "no route yet" reported as an RPC error, are retried. */
     let retryable = true;
     try {
       const sent = await this.node.sendPayment({
@@ -140,7 +144,7 @@ export class Paymaster {
         ? sent
         : await waitForPayment(this.node as FiberClient, sent.payment_hash, { timeoutMs: this.timeoutMs, intervalMs: 20 });
     } catch (err) {
-      retryable = !(err instanceof FiberRpcError);
+      retryable = !(err instanceof FiberRpcError) || ROUTE_NOT_READY.test((err as Error).message);
       result = { payment_hash: p.paymentHash as Hash256, status: "Failed", failed_error: (err as Error).message, fee: "0x0", created_at: "0x0", last_updated_at: "0x0" };
     }
     const latencyMs = Date.now() - started;
