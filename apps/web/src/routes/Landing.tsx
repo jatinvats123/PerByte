@@ -136,7 +136,7 @@ function Meter() {
       </div>
       <div className="mt-6 flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
         <figcaption className="max-w-[56ch] leading-relaxed text-ink-2">
-          Each cell is one megabyte. Green is paid. Outlined is moving but not yet paid, and there are never more than {credit} of those.
+          Each cell is one megabyte. Filled is paid. Outlined is moving but not yet paid, and there are never more than {credit} of those.
           If a payment fails to land, the next megabyte does not move.
         </figcaption>
         <dl className="tabular flex shrink-0 gap-8 font-mono text-sm">
