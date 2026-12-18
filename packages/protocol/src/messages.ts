@@ -160,6 +160,12 @@ export const Fetch = z.object({
   buyerRef: z.string().max(32),
   /** The sharer stops reading the body past this many bytes. */
   maxBytes: z.number().int().min(1).max(MAX_FETCH_BYTES),
+  /**
+   * Failover: another sharer dropped mid-download, so fetch only the rest (Range: bytes=from-),
+   * and only if the resource is unchanged (If-Range: the first response's ETag or Last-Modified).
+   * Sharers that ignore it answer 200 with the whole body; the gateway then starts over.
+   */
+  resume: z.object({ from: z.number().int().min(1).max(MAX_FETCH_BYTES), ifRange: z.string().min(1).max(512) }).optional(),
 });
 
 export const LiquidityState = z.enum(["checking", "waiting_peer", "sponsoring", "opening", "ready", "failed", "unavailable"]);

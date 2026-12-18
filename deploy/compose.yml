@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
 
   gateway:
-    build: { context: .., dockerfile: deploy/Dockerfile, target: gateway }
+    build: { context: .., dockerfile: deploy/Dockerfile, target: gateway, args: { PERBYTE_PUBLIC_URL: "https://${PERBYTE_DOMAIN}" } }
     image: perbyte-gateway
     depends_on: [node, fnn-gw, web]
     network_mode: service:node
@@ -83,7 +83,7 @@ services:
     restart: unless-stopped
 
   web:
-    build: { context: .., dockerfile: deploy/Dockerfile, target: web }
+    build: { context: .., dockerfile: deploy/Dockerfile, target: web, args: { PERBYTE_PUBLIC_URL: "https://${PERBYTE_DOMAIN}" } }
     image: perbyte-web
     environment:
       PERBYTE_DOMAIN: ${PERBYTE_DOMAIN:?set in deploy/.env}

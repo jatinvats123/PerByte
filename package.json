@@ -25,7 +25,8 @@
     "nodes:identity": "tsx scripts/node-identity.ts",
     "deploy": "tsx scripts/deploy.ts",
     "sharer:rules": "tsx scripts/publish-rulebook.ts",
-    "verify": "tsx scripts/verify.ts"
+    "verify": "tsx scripts/verify.ts",
+    "pilot:report": "tsx scripts/pilot-report.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

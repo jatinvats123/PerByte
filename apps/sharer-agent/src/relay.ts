@@ -56,9 +56,9 @@ export interface FetchResult {
 }
 
 /** Fetches one public https URL for a buyer. Redirects are followed by hand so each hop is checked. */
-export type Fetcher = (url: string) => Promise<FetchResult>;
+export type Fetcher = (url: string, opts?: { range?: { from: number; ifRange: string } }) => Promise<FetchResult>;
 
-const KEPT_HEADERS = ["content-language", "cache-control", "last-modified", "etag", "server", "vary", "x-cache", "cf-ray", "age"];
+const KEPT_HEADERS = ["content-language", "cache-control", "last-modified", "etag", "server", "vary", "x-cache", "cf-ray", "age", "accept-ranges", "content-range", "content-length", "content-encoding"];
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 export function makePublicFetcher(resolver: Resolver = systemResolver, timeoutMs = 15_000): Fetcher {
@@ -73,21 +73,24 @@ export function makePublicFetcher(resolver: Resolver = systemResolver, timeoutMs
       (err) => cb(err as NodeJS.ErrnoException, "", 4),
     );
   };
-  const once = (url: URL) => new Promise<IncomingMessage>((resolve, reject) => {
+  const once = (url: URL, range?: { from: number; ifRange: string }) => new Promise<IncomingMessage>((resolve, reject) => {
     const req = https.get(url, {
       lookup,
       timeout: timeoutMs,
-      headers: { "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding": "identity" },
+      headers: {
+        "User-Agent": BROWSER_UA, Accept: "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding": "identity",
+        ...(range ? { Range: `bytes=${range.from}-`, "If-Range": range.ifRange } : {}),
+      },
     }, resolve);
     req.on("timeout", () => req.destroy(new RelayRefused(`no response from ${url.hostname} in ${timeoutMs} ms`)));
     req.on("error", (err) => reject(err instanceof RelayRefused ? err : new RelayRefused(`fetch failed: ${(err as NodeJS.ErrnoException).code ?? err.message}`)));
   });
-  return async (raw) => {
+  return async (raw, opts) => {
     let current = raw;
     for (let hop = 0; hop <= 5; hop++) {
       const checked = checkFetchUrl(current);
       if (!checked.ok) throw new RelayRefused(checked.reason);
-      const res = await once(checked.url);
+      const res = await once(checked.url, opts?.range);
       const status = res.statusCode ?? 0;
       if (status >= 300 && status < 400 && res.headers.location) {
         res.resume();

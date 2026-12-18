@@ -256,6 +256,34 @@ test("a sharer that just reconnected is paid once its route appears", async () =
   assert.equal(failed.n, 0);
 });
 
+test("a browser sharer whose hop hint the node refuses is paid through the hub as a trampoline", async () => {
+  const { gw, tunnel, call, apiKey, fiber } = await setup();
+  const topup = await call("POST", "/api/buyer/topups", { amount: String(100n * 100_000_000n) }, apiKey);
+  fiber.payExternal(topup.json.invoice);
+  await until(async () => (await call("GET", "/api/buyer/me", undefined, apiKey)).json.balance !== "0", "top-up credited");
+  await until(() => tunnel.session && tunnel.session.ledger.ticksPaid >= PREPAY, "prepaid ticks");
+
+  // From now on the sharer sits behind a private hub channel, and fnn's history refuses that hop.
+  const session = gw.tunnels.list()[0]!;
+  const hub = "02" + "ab".repeat(32);
+  session.hopHints = [{ pubkey: hub, channel_outpoint: `0x${"cd".repeat(36)}`, fee_rate: "0x3e8", tlc_expiry_delta: "0x100" } as never];
+  fiber.hintPathBlocked = true;
+  const before = tunnel.session!.ledger.ticksPaid;
+  const conn = await connectVia(gw.proxyPort, "echo.example:443", apiKey);
+  assert.equal(conn.status, 200);
+  conn.socket.on("data", () => {});
+  conn.socket.on("error", () => {});
+  conn.socket.write(crypto.randomBytes(3 * MIB));
+  await until(() => tunnel.session!.ledger.ticksPaid >= before + 2, "ticks paid by trampoline", 20_000);
+  conn.socket.destroy();
+
+  const after = fiber.routes.slice(fiber.routes.indexOf("hint"));
+  assert.equal(after[0], "hint");
+  assert.ok(after.slice(1).length >= 2 && after.slice(1).every((r) => r === "trampoline"), after.join(","));
+  const failed = gw.db.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'failed'").get() as { n: number };
+  assert.equal(failed.n, 0);
+});
+
 test("a sharer briefly waiting for a tick payment still takes new connections", async () => {
   const { gw, tunnel, call, apiKey, fiber } = await setup({ cutoffMs: 10_000 });
   const topup = await call("POST", "/api/buyer/topups", { amount: String(100n * 100_000_000n) }, apiKey);

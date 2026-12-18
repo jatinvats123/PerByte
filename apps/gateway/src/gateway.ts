@@ -12,6 +12,7 @@ import { Repo } from "./repo.ts";
 import { TunnelServer } from "./tunnel/server.ts";
 import { createProxyServer } from "./proxy/server.ts";
 import { createApi } from "./api/app.ts";
+import { Reliability } from "./reliability.ts";
 import { Paymaster, type PaymasterOptions } from "./paymaster.ts";
 import { BuyerMeter } from "./metering.ts";
 import { TopupDesk } from "./topups.ts";
@@ -37,6 +38,7 @@ export interface Gateway {
   liquidity: LiquidityDesk | null;
   rulebooks: RulebookDesk | null;
   receipts: ReceiptBook;
+  reliability: Reliability;
   apiServer: http.Server;
   proxyServer: http.Server;
   apiPort: number;
@@ -130,7 +132,10 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
     settleWaitMs: opts.localviewSettleMs ?? 3_000,
   });
 
-  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, receipts, log: log.child({ mod: "api" }) });
+  // Route buyers to the sharers that stay up, finish streams and get paid (see reliability.ts).
+  const reliability = new Reliability(repo);
+  tunnels.scoreOf = (pubkey) => reliability.score(pubkey);
+  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, receipts, reliability, log: log.child({ mod: "api" }) });
   const apiServer = createAdaptorServer({ fetch: api.fetch }) as http.Server;
   tunnels.attach(apiServer, "/tunnel");
 
@@ -150,7 +155,7 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
   const proxyPort = await listen(proxyServer, config.proxy.port, config.proxy.host);
 
   return {
-    config, db, repo, tunnels, paymaster, meter, topups, localview, liquidity, rulebooks, receipts, apiServer, proxyServer, apiPort, proxyPort,
+    config, db, repo, tunnels, paymaster, meter, topups, localview, liquidity, rulebooks, receipts, reliability, apiServer, proxyServer, apiPort, proxyPort,
     async close() {
       receipts.stop();
       // Settle in-flight payments while sessions are still up (to deliver the paid hint), then disconnect.

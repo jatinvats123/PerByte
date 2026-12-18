@@ -87,6 +87,8 @@ function fillForms(st: Settings) {
   }
   f.querySelectorAll<HTMLInputElement>("input[name=block]").forEach((c) => { c.checked = st.blockedCategories.includes(c.value as never); });
   ($<HTMLFormElement>("advanced").elements.namedItem("gatewayUrl") as HTMLInputElement).value = st.gatewayUrl;
+  ($<HTMLAnchorElement>("feedback")).href = `${st.gatewayUrl}/network?role=sharer#feedback`;
+  ($<HTMLAnchorElement>("network")).href = `${st.gatewayUrl}/network`;
 }
 
 async function save(patch: Partial<Settings>) {

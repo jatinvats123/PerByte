@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { MIB, checkDestination, checkFetchUrl, costForBytes, matchesPattern, type Category } from "@perbyte/protocol";
 import type { Repo, BuyerRow } from "./repo.ts";
 import type { TunnelServer } from "./tunnel/server.ts";
+import type { FetchHeadInfo, SharerSession } from "./tunnel/session.ts";
 import type { BuyerMeter } from "./metering.ts";
 import { maskIp, networkName } from "./exit.ts";
 import type { Logger } from "./log.ts";
@@ -58,7 +59,27 @@ export interface LocalViewResult {
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
   billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
   payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
+  /** False when every sharer dropped before the end (the body is what arrived). */
+  complete: boolean;
+  /** One entry per sharer that worked on this fetch; more than one means a failover happened. */
+  legs: LocalViewLeg[];
 }
+
+export interface LocalViewLeg {
+  sharer: string;
+  country: string;
+  network: string | null;
+  client: "agent" | "browser";
+  bytes: number;
+  /** Byte offset this sharer resumed from (null: from the start). */
+  resumedFrom: number | null;
+  outcome: string;
+}
+
+const MAX_LEGS = 3;
+const FINISHED = new Set(["fetched", "size limit reached", "destination closed", "LocalView timeout"]);
+const FETCH_DEADLINE_MS = 45_000;
+const short = (k: string) => k.slice(0, 10) + "…" + k.slice(-6);
 
 const CURRENCIES: [RegExp, string][] = [
   [/₹|\bINR\b|Rs\.?\s?\d/, "INR"], [/£|\bGBP\b/, "GBP"], [/€|\bEUR\b/, "EUR"], [/¥|\bJPY\b|\bCNY\b/, "JPY/CNY"], [/₦|\bNGN\b/, "NGN"],
@@ -155,62 +176,122 @@ export class LocalView {
       if (refused) throw new LocalViewError("insufficient_balance", refused, 402);
     }
 
-    const session = this.tunnels.pick(category, country, "fetch");
-    if (!session) throw new LocalViewError("no_sharer", `No home connection in ${country} is sharing right now.`, 503);
+    const first = this.tunnels.pick(category, country, "fetch");
+    if (!first) throw new LocalViewError("no_sharer", `No home connection in ${country} is sharing right now.`, 503);
 
     const id = `lv_${crypto.randomBytes(9).toString("base64url")}`;
     const buyerId = req.buyer?.id ?? this.sandboxBuyerId;
+    const url = checked.url.toString();
     const started = Date.now();
+    const deadlineAt = started + FETCH_DEADLINE_MS;
+
+    // Failover: if the sharer drops mid-download, the next sharer in the same country fetches only
+    // the rest (Range + If-Range, so the two halves are the same version of the page). A sharer
+    // that ignores the range answers 200 and the fetch starts over from its body. Every sharer is
+    // paid by its own session for the bytes it relayed.
+    let session = first;
+    let head: FetchHeadInfo | null = null;
+    let validator: string | null = null;
+    let chunks: Buffer[] = [];
+    let size = 0;
+    let complete = false;
+    let firstByteMs: number | null = null;
+    const legs: LocalViewLeg[] = [];
+    const tried = new Set<string>();
+    const legSessions: string[] = [];
+    for (let candidate: SharerSession | null = first; candidate && legs.length < MAX_LEGS && Date.now() < deadlineAt;
+      candidate = this.tunnels.pick(category, country, "fetch", tried)) {
+      tried.add(candidate.pubkey);
+      legSessions.push(candidate.id);
+      session = candidate;
+      const resume = size > 0 && validator ? { from: size, ifRange: validator } : undefined;
+      if (size > 0 && !resume) { chunks = []; size = 0; }
+      const leg: LocalViewLeg = { sharer: short(candidate.pubkey), country: candidate.exit?.country ?? candidate.country, network: networkName(candidate.exit?.org ?? null),
+        client: candidate.info.client, bytes: 0, resumedFrom: resume?.from ?? null, outcome: "" };
+      legs.push(leg);
+      let got;
+      try {
+        got = await candidate.fetch({ url, category, buyerRef: buyerId.slice(-12), maxBytes: this.opts.maxBytes - (resume?.from ?? 0), resume });
+      } catch (err) {
+        leg.outcome = `failed: ${(err as Error).message}`.slice(0, 120);
+        continue;
+      }
+      const { stream } = got;
+      firstByteMs ??= Date.now() - started;
+      if (resume) {
+        const range = /^bytes (\d+)-/.exec(got.head.headers["content-range"] ?? "");
+        if (got.head.status === 206 && range && Number(range[1]) === resume.from) {
+          // The rest of the same body: append.
+        } else if (got.head.status === 200) {
+          chunks = []; size = 0; leg.resumedFrom = null; head = got.head;
+        } else {
+          stream.closeReason = "resume refused"; stream.destroy();
+          leg.outcome = `resume refused (HTTP ${got.head.status})`;
+          chunks = []; size = 0; validator = null;
+          continue;
+        }
+      } else {
+        head = got.head;
+        // Byte offsets only mean the same thing to two sharers on an unencoded body: a browser cannot
+        // turn off gzip, so it hands over decoded bytes. Encoded (or unlabelled-range) bodies start over.
+        const encoding = (head.headers["content-encoding"] ?? "identity").toLowerCase();
+        const etag = head.headers["etag"];
+        validator = encoding !== "identity" ? null : etag && !etag.startsWith("W/") ? etag : head.headers["last-modified"] ?? null;
+      }
+      const streamRow = this.repo.openStream({ sessionId: candidate.id, buyerId, host: checked.host, port: 443, category, sharerPubkey: candidate.pubkey, rulebook: candidate.rulebook?.outPoint ?? null });
+      if (!sandbox) this.meter.track(buyerId, stream, streamRow);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => { stream.closeReason = "LocalView timeout"; stream.destroy(); }, Math.max(1_000, deadlineAt - Date.now()));
+        stream.on("data", (b: Buffer) => { chunks.push(b); size += b.length; leg.bytes += b.length; });
+        stream.once("close", () => { clearTimeout(timer); resolve(); });
+        stream.once("error", () => {});
+      });
+      const reason = stream.closeReason || "fetched";
+      this.repo.closeStream(streamRow, stream.bytesUp, stream.bytesDown, reason);
+      leg.outcome = reason;
+      const expected = Number(head?.headers["content-length"] ?? NaN);
+      // Only a sharer that says it finished counts as finished: a drop, an error, or a sharer that
+      // cut the stream because it was not paid ("cut: unpaid") leaves the page short.
+      const cutShort = !FINISHED.has(reason) || (Number.isFinite(expected) && head?.status === 200 && size < expected && reason !== "size limit reached");
+      if (!cutShort || reason === "LocalView timeout") { complete = !cutShort; break; }
+      this.log.info({ id, sharer: candidate.pubkey.slice(0, 12), bytes: size, reason }, "localview: sharer dropped mid-download; failing over");
+    }
+    const failover = legs.length > 1;
     const record = (o: { outcome: string; status?: number | null; finalUrl?: string | null; bytes?: number; ms?: number | null; cost?: bigint }) =>
       this.repo.recordLocalView({
-        id, buyerId: req.buyer?.id ?? null, visitor: sandbox ? req.visitor : null, url: checked.url.toString(), finalUrl: o.finalUrl ?? null, country,
+        id, buyerId: req.buyer?.id ?? null, visitor: sandbox ? req.visitor : null, url, finalUrl: o.finalUrl ?? null, country,
         sharer: session.pubkey, exitCountry: session.exit?.country ?? null, exitOrg: session.exit?.org ?? null, status: o.status ?? null,
-        bytes: o.bytes ?? 0, ms: o.ms ?? null, cost: o.cost ?? 0n, outcome: o.outcome,
+        bytes: o.bytes ?? 0, ms: o.ms ?? null, cost: o.cost ?? 0n, outcome: o.outcome, legs: legs.length,
       });
-
-    let head;
-    let stream;
-    try {
-      ({ head, stream } = await session.fetch({ url: checked.url.toString(), category, buyerRef: buyerId.slice(-12), maxBytes: this.opts.maxBytes }));
-    } catch (err) {
-      record({ outcome: `failed: ${(err as Error).message}`.slice(0, 200), ms: Date.now() - started });
-      throw new LocalViewError("fetch_failed", (err as Error).message, 502);
+    if (!head || (!complete && size === 0)) {
+      const why = legs.map((l) => l.outcome).filter(Boolean).pop() ?? "no sharer could fetch it";
+      record({ outcome: `failed: ${why}`.slice(0, 200), ms: Date.now() - started, bytes: size });
+      throw new LocalViewError("fetch_failed", failover ? `${legs.length} sharers tried; last: ${why}` : why, 502);
     }
-    const firstByteMs = Date.now() - started;
-    const streamRow = this.repo.openStream({ sessionId: session.id, buyerId, host: checked.host, port: 443, category, sharerPubkey: session.pubkey, rulebook: session.rulebook?.outPoint ?? null });
-    if (!sandbox) this.meter.track(buyerId, stream, streamRow);
-
-    const chunks: Buffer[] = [];
-    let size = 0;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => { stream.closeReason = "LocalView timeout"; stream.destroy(); }, 45_000);
-      stream.on("data", (b: Buffer) => { chunks.push(b); size += b.length; });
-      stream.once("close", () => { clearTimeout(timer); resolve(); });
-      stream.once("error", () => {});
-    });
-    this.repo.closeStream(streamRow, stream.bytesUp, stream.bytesDown, stream.closeReason || "fetched");
     const totalMs = Date.now() - started;
 
     // Let the last tick's payment land so the answer can show it.
     const deadline = Date.now() + this.opts.settleWaitMs;
+    const lastLegBytes = legs[legs.length - 1]?.bytes ?? size;
     let payments = this.repo.payoutsSince(session.id, started - 1_000);
-    while (Date.now() < deadline && payments.length < Math.ceil(size / MIB)) {
+    while (Date.now() < deadline && payments.length < Math.ceil(lastLegBytes / MIB)) {
       await new Promise((r) => setTimeout(r, 100));
       payments = this.repo.payoutsSince(session.id, started - 1_000);
     }
+    if (failover) payments = [...new Set(legSessions)].flatMap((sid) => this.repo.payoutsSince(sid, started - 1_000));
 
     const cost = costForBytes(size, this.opts.buyerPricePerMiB);
     const earned = costForBytes(size, this.opts.sharerPricePerMiB);
-    record({ outcome: "ok", status: head.status, finalUrl: head.finalUrl, bytes: size, ms: totalMs, cost });
+    record({ outcome: complete ? "ok" : "partial", status: head.status, finalUrl: head.finalUrl, bytes: size, ms: totalMs, cost });
     const buf = Buffer.concat(chunks);
     const isText = /^(text\/|application\/(xhtml\+xml|json|xml))/i.test(head.contentType);
     const body = isText ? buf.toString("utf8") : null;
     if (body !== null) this.keepPreview(id, { at: Date.now(), html: body, finalUrl: head.finalUrl, contentType: head.contentType });
-    this.log.info({ id, country, host: checked.host, bytes: size, ms: totalMs, sandbox }, "localview fetch");
+    this.log.info({ id, country, host: checked.host, bytes: size, ms: totalMs, sandbox, legs: legs.length }, "localview fetch");
 
     return {
       id,
-      url: checked.url.toString(),
+      url,
       finalUrl: head.finalUrl,
       country,
       status: head.status,
@@ -219,7 +300,7 @@ export class LocalView {
       preview: body !== null ? { path: `/api/localview/view/${id}`, rawPath: `/api/localview/view/${id}?raw=1` } : null,
       truncated: size >= this.opts.maxBytes,
       bytes: size,
-      timing: { firstByteMs, totalMs },
+      timing: { firstByteMs: firstByteMs ?? totalMs, totalMs },
       exit: {
         country: session.exit?.country ?? null,
         network: networkName(session.exit?.org ?? null),
@@ -228,10 +309,12 @@ export class LocalView {
         verified: session.exit?.verified ?? false,
         client: session.info.client,
       },
-      sharer: session.pubkey.slice(0, 10) + "…" + session.pubkey.slice(-6),
+      sharer: short(session.pubkey),
       facts: body ? pageFacts(body, head.headers["content-language"]) : { title: null, lang: null, prices: [], currency: null },
       billing: { mode: sandbox ? "sandbox" : "buyer", costShannons: cost.toString(), sharerEarnedShannons: earned.toString(), pricePerMiB: this.opts.buyerPricePerMiB.toString() },
       payments: payments.map((p) => ({ paymentHash: p.payment_hash, amount: p.amount, fee: p.fee, latencyMs: p.latency_ms })),
+      complete,
+      legs,
     };
   }
 }

@@ -9,7 +9,7 @@ import type net from "node:net";
 import { checkDestination, DEFAULT_PORTS, type Category } from "@perbyte/protocol";
 import type { Repo, BuyerRow } from "../repo.ts";
 import type { TunnelServer } from "../tunnel/server.ts";
-import type { TunnelStream } from "../tunnel/session.ts";
+import type { SharerSession, TunnelStream } from "../tunnel/session.ts";
 import type { Logger } from "../log.ts";
 import { parseProxyAuthorization } from "./auth.ts";
 
@@ -93,17 +93,33 @@ export function createProxyServer(deps: { repo: Repo; tunnels: TunnelServer; log
     }
 
     const category = buyer.category as Category;
-    const session = tunnels.pick(category, creds.country);
-    if (!session) return reply(client, 503, creds.country ? `No sharer available in ${creds.country} right now` : "No sharer available right now");
+    const first = tunnels.pick(category, creds.country);
+    if (!first) return reply(client, 503, creds.country ? `No sharer available in ${creds.country} right now` : "No sharer available right now");
 
     active.set(buyer.id, (active.get(buyer.id) ?? 0) + 1);
-    let stream: TunnelStream;
-    try {
-      stream = await session.openStream({ host, port, category, buyerRef: buyer.id.slice(-8) });
-    } catch (err) {
-      release(buyer.id);
-      return reply(client, 502, (err as Error).message);
+    // Failover before the first byte: if a sharer refuses or cannot reach the destination, try up to
+    // two more in the same country. (An open TLS connection cannot move: its bytes are end to end.)
+    let session: SharerSession = first;
+    let opened: TunnelStream | null = null;
+    let lastError = "";
+    const tried = new Set<string>();
+    for (let candidate: SharerSession | null = first; candidate && tried.size < 3; candidate = tunnels.pick(category, creds.country, "connect", tried)) {
+      tried.add(candidate.pubkey);
+      session = candidate;
+      try {
+        opened = await candidate.openStream({ host, port, category, buyerRef: buyer.id.slice(-8) });
+        break;
+      } catch (err) {
+        lastError = (err as Error).message;
+        log.debug({ buyer: buyer.id, host, session: candidate.id, error: lastError }, "sharer could not open the stream; trying another");
+        if (client.destroyed) break;
+      }
     }
+    if (!opened) {
+      release(buyer.id);
+      return reply(client, 502, lastError || "no sharer could open the connection");
+    }
+    const stream: TunnelStream = opened;
     if (client.destroyed) {
       release(buyer.id);
       return stream.destroy();

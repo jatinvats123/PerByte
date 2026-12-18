@@ -88,6 +88,9 @@ export interface LocalViewResult {
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
   billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
   payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
+  complete?: boolean;
+  /** One per sharer that worked on the fetch; two or more means a sharer dropped and another resumed. */
+  legs?: { sharer: string; country: string; network: string | null; client: "agent" | "browser"; bytes: number; resumedFrom: number | null; outcome: string }[];
 }
 
 export interface Health {
@@ -191,7 +194,36 @@ export interface AdminOverview {
   buyerBalances: string;
 }
 
+export type HypothesisStatus = "pass" | "fail" | "pending";
+export interface PilotHypothesis { id: string; title: string; passIf: string; status: HypothesisStatus; value: string; detail: string; sample: number }
+export interface PilotSharer {
+  pubkey: string; country: string; cohort: string; client: string | null; score: number; onlineHours: number; sessions: number; drops: number;
+  streams: number; streamsFailed: number; paid: number; payFailed: number; online: boolean;
+}
+export interface PilotReport {
+  generatedAt: number;
+  window: { from: number; to: number };
+  hypotheses: PilotHypothesis[];
+  network: {
+    online: number; onlineByCountry: Record<string, number>; sharersEver: number; team: number; countriesEver: number; networksEver: number;
+    countries: { country: string; sharers: number; networks: number; online: number }[];
+    paymentsWeek: number; paidWeekShannons: string; mibWeek: number; p50Ms24h: number | null; manualChannelActions: number;
+    failover: { fetches: number; failovers: number; recovered: number };
+  };
+  hourly: { hour: number; paid: number; failed: number; amount: string }[];
+  leaderboard: PilotSharer[];
+  feedback: { count: number; avgRating: number | null; byRole: Record<string, number>; quotes: { role: string; rating: number; text: string; country: string | null; createdAt: number }[] };
+}
+export interface FeedbackInput { role: "sharer" | "buyer" | "visitor"; rating: number; text: string; country?: string; quoteOk: boolean }
+
+/** Public raw pilot data (CSV). */
+export const exportUrl = (file: "payouts" | "sessions" | "localview", days = 7) => `${GATEWAY}/api/network/export/${file}.csv?days=${days}`;
+/** The browser sharer, built for this site's gateway (served by the website). */
+export const EXTENSION_ZIP = "/downloads/perbyte-sharer-extension.zip";
+
 export const gateway = {
+  pilot: () => request<PilotReport>(GATEWAY, "GET", "/api/network/pilot"),
+  feedback: (f: FeedbackInput) => request<{ ok: true; id: number }>(GATEWAY, "POST", "/api/feedback", { body: f }),
   health: () => request<Health>(GATEWAY, "GET", "/health"),
   network: () => request<NetworkStats>(GATEWAY, "GET", "/api/network"),
   signup: (b: BuyerSignup) => request<{ id: string; status: string }>(GATEWAY, "POST", "/api/buyers", { body: b }),

@@ -39,6 +39,7 @@ const MAX_ATTEMPTS = 6; // backoff 0.5 s, 1, 2, 4, 8: about 15 s for a route to 
 /** Fiber reports "no route yet" as an RPC error; right after a sharer's node reconnects to the hub the
  * channel update can take seconds to reach this node, so these are worth retrying. */
 const ROUTE_NOT_READY = /build (payment )?route|no path found|PathFind/i;
+const NO_PATH = /no path found/i;
 
 export interface PayoutStats {
   paid: number;
@@ -76,6 +77,14 @@ export class Paymaster {
 
   private closing = false;
   private readonly inflight = new Set<Promise<void>>();
+  /**
+   * Sharers paid through their hub as a trampoline instead of by hop hint. fnn keeps a persistent
+   * payment history: once a hop into a private channel fails (a sharer that went offline in the
+   * middle of a payment), the gateway node refuses to route through that hint for hours ("no path
+   * found"), even after the sharer is back, and no RPC clears it. A trampoline payment hands the
+   * last hop to the hub, which routes over its own channel, so that stale history never applies.
+   */
+  private readonly viaTrampoline = new Set<string>();
 
   private async onInvoice(session: SharerSession, p: Pending) {
     if (this.closing) return;
@@ -127,6 +136,24 @@ export class Paymaster {
     }
   }
 
+  private async send(session: SharerSession, p: Pending) {
+    const base = { invoice: p.invoice, max_fee_amount: toHex(this.maxFee), timeout: toHex(Math.ceil(this.timeoutMs / 1000)) };
+    const hub = session.hopHints[0]?.pubkey;
+    if (!hub) return this.node.sendPayment(base);
+    const trampoline = () => this.node.sendPayment({ ...base, trampoline_hops: [hub] });
+    if (this.viaTrampoline.has(session.pubkey)) return trampoline();
+    try {
+      // A browser sharer sits behind a private hub channel the network graph does not know.
+      return await this.node.sendPayment({ ...base, hop_hints: session.hopHints });
+    } catch (err) {
+      if (!(err instanceof FiberRpcError) || !NO_PATH.test(err.message)) throw err;
+      const sent = await trampoline();
+      this.viaTrampoline.add(session.pubkey);
+      this.log.info({ sharer: session.pubkey.slice(0, 12) }, "hop hint refused by the node's route history; paying through the hub as a trampoline");
+      return sent;
+    }
+  }
+
   private async pay(session: SharerSession, p: Pending) {
     const started = Date.now();
     this.db.prepare(
@@ -137,13 +164,7 @@ export class Paymaster {
      * "no route yet" reported as an RPC error, are retried. */
     let retryable = true;
     try {
-      const sent = await this.node.sendPayment({
-        invoice: p.invoice,
-        max_fee_amount: toHex(this.maxFee),
-        timeout: toHex(Math.ceil(this.timeoutMs / 1000)),
-        // A browser sharer sits behind a private hub channel the network graph does not know.
-        ...(session.hopHints.length ? { hop_hints: session.hopHints } : {}),
-      });
+      const sent = await this.send(session, p);
       result = sent.status === "Success" || sent.status === "Failed"
         ? sent
         : await waitForPayment(this.node as FiberClient, sent.payment_hash, { timeoutMs: this.timeoutMs, intervalMs: 20 });

@@ -82,10 +82,37 @@ function LiveNetwork() {
   );
 }
 
+/** The pilot in one line, live: replaces the numbers a landing page would otherwise hard-code. */
+function PilotStrip() {
+  const pilot = useAsync(() => gateway.pilot(), [], 30_000);
+  const n = pilot.data?.network;
+  const passed = pilot.data?.hypotheses.filter((h) => h.status === "pass").length;
+  if (!n) return null;
+  const parts = [
+    `${n.sharersEver} ${n.sharersEver === 1 ? "sharer" : "sharers"}`,
+    `${n.countriesEver} ${n.countriesEver === 1 ? "country" : "countries"}`,
+    `${n.paymentsWeek.toLocaleString()} Fiber payments this week`,
+    n.p50Ms24h !== null ? `median ${n.p50Ms24h} ms` : null,
+    `${n.manualChannelActions} manual channel opens`,
+  ].filter(Boolean);
+  return (
+    <Link to="/network" className="mt-8 inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3 transition-colors hover:text-ink">
+      <span className="tabular font-mono">{parts.join(" · ")}</span>
+      <span className="inline-flex items-center gap-1 text-accent">{passed !== undefined ? `${passed}/4 pilot hypotheses passing` : "Pilot"} <ArrowRight size={14} /></span>
+    </Link>
+  );
+}
+
+function PayStep() {
+  const pilot = useAsync(() => gateway.pilot(), [], 60_000);
+  const p50 = pilot.data?.network.p50Ms24h;
+  return <>The gateway pays over a Fiber payment channel. {p50 != null ? `On testnet the median payment today settled in ${p50} ms.` : "On testnet a payment settles in well under a second."}</>;
+}
+
 const flow = [
   { icon: Broadcast, title: "Relay", body: "A vetted business opens an HTTPS connection. Your agent carries the encrypted bytes and counts every one." },
   { icon: HandCoins, title: "Invoice", body: "Before each megabyte, your own Fiber node issues an invoice for it. No account, no payout threshold." },
-  { icon: Lightning, title: "Pay", body: "The gateway pays over a Fiber payment channel. On testnet this settles in about a quarter of a second." },
+  { icon: Lightning, title: "Pay", body: <PayStep /> },
   { icon: ShieldCheck, title: "Verify", body: "Your agent checks its own node. If a payment does not land, traffic pauses, then stops within seconds." },
 ];
 
@@ -118,6 +145,7 @@ export function Landing() {
               Buy bandwidth
             </Link>
           </div>
+          <PilotStrip />
         </motion.div>
         <motion.div
           initial={reduce ? false : { opacity: 0, y: 24 }}

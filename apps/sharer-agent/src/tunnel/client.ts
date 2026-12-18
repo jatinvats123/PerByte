@@ -106,7 +106,7 @@ export class TunnelClient {
           void this.session?.onOpen(m.streamId, m.host, m.port, m.category, m.buyerRef);
           return;
         case "fetch":
-          void this.session?.onFetch(m.streamId, m.url, m.category, m.buyerRef, m.maxBytes);
+          void this.session?.onFetch(m.streamId, m.url, m.category, m.buyerRef, m.maxBytes, m.resume);
           return;
         case "liquidity":
           this.log.info({ state: m.state, detail: m.detail }, "payment channel");

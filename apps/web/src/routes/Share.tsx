@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowsClockwise, Coins, Globe, PlugsConnected, Wallet } from "@phosphor-icons/react";
-import { ApiError, agent, gateway, type AgentStatus, type SharingSettings } from "../lib/api.ts";
+import { ApiError, EXTENSION_ZIP, agent, gateway, type AgentStatus, type SharingSettings } from "../lib/api.ts";
 import { useAsync, useEventStream, useNow } from "../lib/hooks.ts";
 import { ago, bytes, ckb, clock, countryName, CATEGORY_LABELS, duration, shortKey } from "../lib/format.ts";
 import { Page } from "../components/Layout.tsx";
@@ -41,6 +41,17 @@ function AgentMissing({ onRetry }: { onRetry: () => void }) {
       ];
   return (
     <Page title="Share your bandwidth" description="The sharer app runs on your own computer, next to your own Fiber node, so earnings go straight into your payment channel.">
+      <Panel className="mb-6 flex flex-col gap-4 p-6 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">Easiest: the Chrome extension</h2>
+          <p className="mt-1 max-w-[60ch] text-sm leading-relaxed text-ink-2">
+            A Fiber node runs inside the browser; no install, no CKB needed (the channel deposit is sponsored). Unzip it, open chrome://extensions, turn on Developer mode and choose Load unpacked.
+          </p>
+        </div>
+        <a href={EXTENSION_ZIP} download className="inline-flex h-11 shrink-0 items-center gap-2 rounded-[var(--radius-control)] bg-accent px-5 font-medium text-accent-ink hover:bg-accent-hover">
+          Download the extension
+        </a>
+      </Panel>
       <Panel className="p-6 md:p-8">
         <div className="grid gap-8 lg:grid-cols-[1fr_1.2fr]">
           <div>

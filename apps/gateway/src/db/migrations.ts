@@ -231,4 +231,46 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
       CREATE INDEX anchors_day ON anchors(day, id);
     `,
   },
+  {
+    id: 5,
+    name: "pilot: cohorts, session clients, failover legs, feedback",
+    sql: `
+      -- pilot: a real sharer; team: run by the PerByte team; test: automated test runs (left out of the pilot numbers).
+      ALTER TABLE sharers ADD COLUMN cohort TEXT NOT NULL DEFAULT 'pilot';
+      -- What the sharer ran (agent or browser) and its exit network, written when the session ends.
+      ALTER TABLE sessions ADD COLUMN client TEXT;
+      ALTER TABLE sessions ADD COLUMN network TEXT;
+      CREATE INDEX sessions_started ON sessions(started_at);
+      CREATE INDEX payouts_created ON payouts(created_at);
+      -- How many sharers a LocalView fetch took (more than one: a sharer dropped and another resumed it).
+      ALTER TABLE localview_fetches ADD COLUMN legs INTEGER NOT NULL DEFAULT 1;
+
+      -- What sharers and buyers say about the pilot. Shown publicly only if quote_ok and approved.
+      CREATE TABLE feedback (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        role        TEXT NOT NULL CHECK (role IN ('sharer','buyer','visitor')),
+        rating      INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        text        TEXT NOT NULL,
+        country     TEXT,
+        quote_ok    INTEGER NOT NULL DEFAULT 0,
+        approved    INTEGER NOT NULL DEFAULT 0,
+        source      TEXT NOT NULL,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX feedback_created ON feedback(created_at);
+    `,
+  },
+  {
+    id: 6,
+    name: "pilot: sessions carry the routed country",
+    // Sessions now record where they were routed (the verified exit) when they end. Rows written
+    // before that carry the declared country: correct them from their payouts' verified country,
+    // and leave the rest out of the country counts (client = NULL marks "not recorded").
+    sql: `
+      UPDATE sessions SET country = (SELECT p.country FROM payouts p WHERE p.session_id = sessions.id AND p.country IS NOT NULL LIMIT 1)
+        WHERE client IS NOT NULL AND EXISTS (SELECT 1 FROM payouts p WHERE p.session_id = sessions.id AND p.country IS NOT NULL);
+      UPDATE sessions SET client = NULL, network = NULL
+        WHERE client IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payouts p WHERE p.session_id = sessions.id AND p.country IS NOT NULL);
+    `,
+  },
 ];

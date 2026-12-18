@@ -208,6 +208,16 @@ function ResultCard({ slot }: { slot: Slot }) {
           <span className="block text-xs text-ink-3">sharer earned {ckb(r.billing.sharerEarnedShannons)} CKB</span>
         </Fact>
       </div>
+      {r.legs && r.legs.length > 1 && (
+        <div className="border-t border-line px-5 py-3 text-xs">
+          <p className="mb-2 font-medium text-ink-2">A sharer dropped mid-download; another one finished it</p>
+          <ol className="grid gap-1 font-mono text-ink-3">
+            {r.legs.map((l, i) => (
+              <li key={i}>{i + 1}. {l.sharer} · {countryName(l.country)}{l.network ? ` · ${l.network}` : ""} · {bytes(l.bytes)}{l.resumedFrom ? ` from byte ${l.resumedFrom.toLocaleString()}` : ""} · {l.outcome}</li>
+            ))}
+          </ol>
+        </div>
+      )}
       {r.payments.length > 0 && (
         <div className="border-t border-line px-5 py-3">
           <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-ink-2"><CheckCircle size={14} weight="fill" className="text-accent" aria-hidden /> Fiber payments to the sharer during this fetch</p>

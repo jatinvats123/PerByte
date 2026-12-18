@@ -182,7 +182,7 @@ export class AgentSession {
   }
 
   /** A fetch job: the agent makes the HTTPS request itself and streams the response back. */
-  async onFetch(streamId: number, url: string, category: Category, buyerRef: string, maxBytes: number) {
+  async onFetch(streamId: number, url: string, category: Category, buyerRef: string, maxBytes: number, resume?: { from: number; ifRange: string }) {
     const s = this.settings();
     const refuse = (reason: string) => this.send({ type: "open_failed", streamId, reason });
     if (this.reason && (this.reason !== "unpaid" || this.ledger.shouldCut())) return refuse(`paused: ${this.reason}`);
@@ -194,7 +194,7 @@ export class AgentSession {
     const relay: Relay = { id: streamId, socket: null, body: null, limit: maxBytes, activityId, bytes: 0, queued: [], queuedBytes: 0, host };
     this.relays.set(streamId, relay);
     try {
-      const res = await this.fetcher(url);
+      const res = await this.fetcher(url, resume ? { range: resume } : undefined);
       if (!this.relays.has(streamId) || this.closed) { res.body.destroy(); return; }
       relay.body = res.body;
       if (this.reason) res.body.pause();

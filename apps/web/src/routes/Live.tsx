@@ -92,11 +92,11 @@ export function Live() {
       description={<>Every per-MiB payment to a sharer, with the preimage that proves it was paid. Each day's receipts are hashed into a root anchored on CKB, and each sharer's own rules live in a CKB cell the gateway must obey. Check any of it yourself.</>}
     >
       <div className="grid gap-px overflow-hidden rounded-[var(--radius-panel)] border border-line bg-line sm:grid-cols-2 lg:grid-cols-5">
-        <Stat label="Receipts" value={d ? d.totals.receipts.toLocaleString() : "…"} sub={d?.totals.awaitingPreimage ? `${d.totals.awaitingPreimage} awaiting preimage` : "each one a Fiber payment"} className="bg-surface" />
-        <Stat label="Paid to sharers" value={d ? `${ckb(d.totals.amount)} CKB` : "…"} sub={d ? `${ckb(d.totals.fees)} CKB in routing fees` : undefined} className="bg-surface" />
-        <Stat label="Sharers paid" value={d ? String(d.totals.sharers) : "…"} sub={d?.totals.last ? `last ${ago(d.totals.last)}` : undefined} className="bg-surface" />
-        <Stat label="Roots on CKB" value={d ? String(committedAnchors.length) : "…"} sub={d?.anchoring.enabled ? `anchored every ${d.anchoring.everyMinutes} min` : "anchoring off"} className="bg-surface" />
-        <Stat label="Streams under on-chain rules" value={d ? `${d.streams.underRulebook} / ${d.streams.streams}` : "…"} sub="kept to the sharer's rules" className="bg-surface" />
+        <Stat label="Receipts" value={d ? d.totals.receipts.toLocaleString() : "…"} sub={d?.totals.awaitingPreimage ? `${d.totals.awaitingPreimage} awaiting preimage` : "each one a Fiber payment"} className="bg-surface p-5" />
+        <Stat label="Paid to sharers" value={d ? `${ckb(d.totals.amount)} CKB` : "…"} sub={d ? `${ckb(d.totals.fees)} CKB in routing fees` : undefined} className="bg-surface p-5" />
+        <Stat label="Sharers paid" value={d ? String(d.totals.sharers) : "…"} sub={d?.totals.last ? `last ${ago(d.totals.last)}` : undefined} className="bg-surface p-5" />
+        <Stat label="Roots on CKB" value={d ? String(committedAnchors.length) : "…"} sub={d?.anchoring.enabled ? `anchored every ${d.anchoring.everyMinutes} min` : "anchoring off"} className="bg-surface p-5" />
+        <Stat label="Streams under on-chain rules" value={d ? `${d.streams.underRulebook} / ${d.streams.streams}` : "…"} sub="kept to the sharer's rules" className="bg-surface p-5" />
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">

@@ -6,6 +6,8 @@ import { FiberClient, hexToBigInt, hexToNumber } from "@perbyte/fiber";
 import type { Repo } from "../repo.ts";
 import type { TunnelServer } from "../tunnel/server.ts";
 import type { GatewayConfig } from "../config.ts";
+import type { Reliability } from "../reliability.ts";
+import { pilotReport } from "../pilot.ts";
 import type { Logger } from "../log.ts";
 import type { BuyerRow } from "../repo.ts";
 import type { TopupDesk } from "../topups.ts";
@@ -36,7 +38,27 @@ export interface ApiDeps {
   paymaster: Paymaster;
   localview?: LocalView;
   receipts?: ReceiptBook;
+  reliability?: Reliability;
   log: Logger;
+}
+
+const Feedback = z.object({
+  role: z.enum(["sharer", "buyer", "visitor"]),
+  rating: z.number().int().min(1).max(5),
+  text: z.string().trim().min(3).max(800),
+  country: z.string().regex(/^[A-Za-z]{2}$/).transform((s) => s.toUpperCase()).optional(),
+  quoteOk: z.boolean().default(false),
+});
+const FEEDBACK_PER_HOUR = 5;
+
+function toCsv(rows: Record<string, unknown>[]): string {
+  if (!rows.length) return "";
+  const cols = Object.keys(rows[0]!);
+  const cell = (v: unknown) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n") + "\n";
 }
 
 
@@ -77,7 +99,7 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<{ ok: true; da
   return { ok: true, data: r.data };
 }
 
-export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, receipts, log }: ApiDeps) {
+export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, receipts, reliability, log }: ApiDeps) {
   // Sandbox visitors are told apart by a salted hash of their address (never stored in clear).
   const visitorSalt = crypto.randomBytes(16).toString("hex");
   const visitorOf = (c: Context): string => {
@@ -137,6 +159,37 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
         paused: s.paused,
       })),
     });
+  });
+
+  // ── Pilot: hypotheses, network, reliability, feedback, raw data ──
+  let pilotCache: { at: number; body: ReturnType<typeof pilotReport> } | null = null;
+  app.get("/api/network/pilot", (c) => {
+    if (!reliability) return c.json({ error: "not_available" }, 404);
+    if (!pilotCache || Date.now() - pilotCache.at > 15_000) {
+      pilotCache = { at: Date.now(), body: pilotReport(repo, tunnels, reliability, config.terms, Date.now()) };
+    }
+    return c.json(pilotCache.body);
+  });
+
+  app.get("/api/network/export/:file", (c) => {
+    const m = /^(payouts|sessions|localview)\.csv$/.exec(c.req.param("file"));
+    if (!m) return c.json({ error: "not_found", files: ["payouts.csv", "sessions.csv", "localview.csv"] }, 404);
+    const days = Math.min(30, Math.max(1, Number(c.req.query("days")) || 7));
+    const rows = repo.exportRows(m[1] as "payouts" | "sessions" | "localview", Date.now() - days * 86_400_000);
+    c.header("Content-Type", "text/csv; charset=utf-8");
+    c.header("Content-Disposition", `attachment; filename="perbyte-${m[1]}-${days}d.csv"`);
+    return c.body(toCsv(rows));
+  });
+
+  app.post("/api/feedback", async (c) => {
+    const b = Feedback.safeParse(await c.req.json().catch(() => null));
+    if (!b.success) return c.json({ error: "invalid_request", details: b.error.issues.map((i) => i.message) }, 400);
+    const source = visitorOf(c);
+    if (repo.feedbackCountSince(source, Date.now() - 3_600_000) >= FEEDBACK_PER_HOUR) return c.json({ error: "rate_limited" }, 429);
+    const id = repo.addFeedback({ role: b.data.role, rating: b.data.rating, text: b.data.text, country: b.data.country ?? null, quoteOk: b.data.quoteOk, source });
+    pilotCache = null;
+    log.info({ id, role: b.data.role, rating: b.data.rating }, "feedback received");
+    return c.json({ ok: true, id, published: false });
   });
 
   // ── Public ledger: receipts, anchors, rulebooks (anyone can check them: npm run verify) ──
@@ -403,6 +456,26 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
       return c.json({ error: "anchor_failed", message: (err as Error).message }, 502);
     }
   });
+
+  admin.get("/feedback", (c) => c.json(repo.feedback({ publicOnly: false, limit: 200 })));
+  admin.post("/feedback/:id", async (c) => {
+    const b = z.object({ approved: z.boolean() }).safeParse(await c.req.json().catch(() => null));
+    if (!b.success) return c.json({ error: "invalid_request" }, 400);
+    if (!repo.setFeedbackApproved(Number(c.req.param("id")), b.data.approved)) return c.json({ error: "not_found" }, 404);
+    pilotCache = null;
+    return c.json({ ok: true });
+  });
+  // pilot: a real sharer · team: run by the PerByte team · test: automated runs, left out of the pilot numbers.
+  admin.post("/sharers/:pubkey/cohort", async (c) => {
+    const b = z.object({ cohort: z.enum(["pilot", "team", "test"]) }).safeParse(await c.req.json().catch(() => null));
+    if (!b.success) return c.json({ error: "invalid_request" }, 400);
+    const pubkey = c.req.param("pubkey").replace(/^0x/, "").toLowerCase();
+    if (!repo.setSharerCohort(pubkey, b.data.cohort)) return c.json({ error: "not_found" }, 404);
+    reliability?.invalidate();
+    pilotCache = null;
+    return c.json({ ok: true, cohorts: repo.sharerCohorts() });
+  });
+  admin.get("/sharers", (c) => c.json(repo.sharerJourneys(Date.now(), true)));
 
   app.route("/api/admin", admin);
 

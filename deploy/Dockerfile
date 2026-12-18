@@ -19,6 +19,11 @@ RUN npm ci --no-audit --no-fund
 FROM deps AS build
 COPY . .
 RUN npm run typecheck && npm run build -w @perbyte/web
+# The browser sharer, built for this deployment's gateway and served by the website for download.
+ARG PERBYTE_PUBLIC_URL=
+RUN if [ -n "$PERBYTE_PUBLIC_URL" ]; then \
+      PERBYTE_GATEWAY_URL="$PERBYTE_PUBLIC_URL" PERBYTE_ZIP=/app/apps/web/dist/downloads/perbyte-sharer-extension.zip npm run build -w @perbyte/sharer-extension; \
+    fi
 
 # ── Gateway: buyer proxy, sharer tunnel, API, paymaster ──────────────────────
 FROM node:24-bookworm-slim AS gateway

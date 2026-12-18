@@ -21,6 +21,10 @@ export class FakeFiberNetwork {
   failPayments = false;
   /** The next N send_payment calls fail the way fnn does before it knows a route (an RPC error). */
   noRouteRpcErrors = 0;
+  /** fnn's stale route history: every payment by hop hint fails to find a path (trampolines still work). */
+  hintPathBlocked = false;
+  /** How each send_payment was routed. */
+  readonly routes: ("plain" | "hint" | "trampoline")[] = [];
   /** Simulated payment settlement time. */
   latencyMs = 5;
 
@@ -66,10 +70,15 @@ export class FakeFiberNetwork {
         if (inv.status === "Open") inv.status = "Cancelled";
         return {} as never;
       },
-      async sendPayment(p: { invoice?: string }) {
+      async sendPayment(p: { invoice?: string; hop_hints?: unknown[]; trampoline_hops?: string[] }) {
         const hash = hashOf(p.invoice ?? "");
         const inv = current(hash);
         if (inv.status !== "Open") throw new FiberRpcError(name, "send_payment", -32000, `invoice is ${inv.status}`, null);
+        const route = p.trampoline_hops?.length ? "trampoline" : p.hop_hints?.length ? "hint" : "plain";
+        net.routes.push(route);
+        if (route === "hint" && net.hintPathBlocked) {
+          throw new FiberRpcError(name, "send_payment", -32000, "Send payment error: Failed to build route, PathFind error: no path found", null);
+        }
         if (net.noRouteRpcErrors > 0) {
           net.noRouteRpcErrors -= 1;
           throw new FiberRpcError(name, "send_payment", -32000, "Send payment error: Failed to build route, PathFind error: no path found", null);

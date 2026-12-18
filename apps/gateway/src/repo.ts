@@ -213,9 +213,10 @@ export class Repo {
     this.db.prepare("INSERT INTO sessions (id, sharer_pubkey, country, started_at) VALUES (?, ?, ?, ?)").run(id, pubkey, country, now);
   }
 
-  endSession(id: string, reason: string, stats: { bytes: number; ticksPaid: number; earned: bigint }, now = Date.now()) {
-    this.db.prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, bytes = ?, ticks_paid = ?, earned = ? WHERE id = ? AND ended_at IS NULL")
-      .run(now, reason, stats.bytes, stats.ticksPaid, stats.earned.toString(), id);
+  /** `seen.country`: where the session was routed (the verified exit when known), replacing the declared one. */
+  endSession(id: string, reason: string, stats: { bytes: number; ticksPaid: number; earned: bigint }, now = Date.now(), seen: { client?: string; network?: string | null; country?: string } = {}) {
+    this.db.prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, bytes = ?, ticks_paid = ?, earned = ?, client = ?, network = ?, country = COALESCE(?, country) WHERE id = ? AND ended_at IS NULL")
+      .run(now, reason, stats.bytes, stats.ticksPaid, stats.earned.toString(), seen.client ?? null, seen.network ?? null, seen.country ?? null, id);
   }
 
   /** Marks sessions left open by a crash as ended (called at startup). */
@@ -273,11 +274,146 @@ export class Repo {
   // ── LocalView ──────────────────────────────────────────────────────────────
   recordLocalView(f: {
     id: string; buyerId: string | null; visitor: string | null; url: string; finalUrl: string | null; country: string; sharer: string | null;
-    exitCountry: string | null; exitOrg: string | null; status: number | null; bytes: number; ms: number | null; cost: bigint; outcome: string;
+    exitCountry: string | null; exitOrg: string | null; status: number | null; bytes: number; ms: number | null; cost: bigint; outcome: string; legs?: number;
   }, now = Date.now()) {
-    this.db.prepare(`INSERT INTO localview_fetches (id, buyer_id, visitor, url, final_url, country, sharer, exit_country, exit_org, status, bytes, ms, cost, outcome, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(f.id, f.buyerId, f.visitor, f.url, f.finalUrl, f.country, f.sharer, f.exitCountry, f.exitOrg, f.status, f.bytes, f.ms, f.cost.toString(), f.outcome, now);
+    this.db.prepare(`INSERT INTO localview_fetches (id, buyer_id, visitor, url, final_url, country, sharer, exit_country, exit_org, status, bytes, ms, cost, outcome, legs, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(f.id, f.buyerId, f.visitor, f.url, f.finalUrl, f.country, f.sharer, f.exitCountry, f.exitOrg, f.status, f.bytes, f.ms, f.cost.toString(), f.outcome, f.legs ?? 1, now);
+  }
+
+  // ── Pilot: reliability, hypotheses, raw data, feedback ──
+
+  /**
+   * Per sharer (outside the test cohort) with a session overlapping [since, now]: time online,
+   * disconnects that were not a clean stop, streams that failed on the sharer's side, payouts.
+   */
+  reliabilityStats(since: number, now = Date.now()): ReliabilityRow[] {
+    return this.db.prepare(`
+      SELECT s.pubkey, s.country, s.cohort,
+        (SELECT client FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND x.client IS NOT NULL ORDER BY started_at DESC LIMIT 1) AS client,
+        (SELECT COUNT(*) FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND COALESCE(x.ended_at, :now) >= :since) AS sessions,
+        (SELECT COALESCE(SUM(MIN(COALESCE(x.ended_at, :now), :now) - MAX(x.started_at, :since)), 0) FROM sessions x
+           WHERE x.sharer_pubkey = s.pubkey AND COALESCE(x.ended_at, :now) >= :since) AS online_ms,
+        (SELECT COUNT(*) FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND x.ended_at >= :since
+           AND (x.end_reason = 'heartbeat timeout' OR x.end_reason LIKE 'socket closed (10__)' AND x.end_reason NOT IN ('socket closed (1000)', 'socket closed (1001)'))) AS drops,
+        (SELECT COUNT(*) FROM streams t WHERE t.sharer_pubkey = s.pubkey AND t.closed_at >= :since) AS streams,
+        (SELECT COUNT(*) FROM streams t WHERE t.sharer_pubkey = s.pubkey AND t.closed_at >= :since
+           AND (t.close_reason = 'sharer disconnected' OR t.close_reason LIKE '%fetch%error%' OR t.close_reason LIKE '%fetch failed%' OR t.close_reason LIKE '%timed out%')) AS streams_failed,
+        (SELECT COUNT(*) FROM payouts p WHERE p.sharer_pubkey = s.pubkey AND p.created_at >= :since AND p.status = 'success') AS paid,
+        (SELECT COUNT(*) FROM payouts p WHERE p.sharer_pubkey = s.pubkey AND p.created_at >= :since AND p.status = 'failed') AS pay_failed
+      FROM sharers s
+      WHERE s.cohort != 'test' AND EXISTS (SELECT 1 FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND COALESCE(x.ended_at, :now) >= :since)
+    `).all({ since, now }) as unknown as ReliabilityRow[];
+  }
+
+  /** Settle latency of every successful payout to a non-test sharer since `since`. */
+  payoutLatencies(since: number): number[] {
+    return (this.db.prepare(`SELECT p.latency_ms AS l FROM payouts p JOIN sharers s ON s.pubkey = p.sharer_pubkey
+      WHERE p.created_at >= ? AND p.status = 'success' AND p.latency_ms IS NOT NULL AND s.cohort != 'test'`).all(since) as { l: number }[]).map((r) => Number(r.l));
+  }
+
+  /** Payouts per hour since `since`: count, failed, amount. */
+  payoutsByHour(since: number): { hour: number; paid: number; failed: number; amount: string }[] {
+    return (this.db.prepare(`SELECT p.created_at / 3600000 AS h, SUM(p.status = 'success') AS paid, SUM(p.status = 'failed') AS failed,
+        SUM(CASE WHEN p.status = 'success' THEN CAST(p.amount AS INTEGER) ELSE 0 END) AS amount
+      FROM payouts p JOIN sharers s ON s.pubkey = p.sharer_pubkey WHERE p.created_at >= ? AND s.cohort != 'test' GROUP BY h ORDER BY h`).all(since) as { h: number; paid: number; failed: number; amount: number | bigint }[])
+      .map((r) => ({ hour: Number(r.h) * 3600000, paid: Number(r.paid), failed: Number(r.failed), amount: String(r.amount ?? 0) }));
+  }
+
+  /** Ended sessions since `since` (non-test): bytes relayed against ticks paid, for the unpaid-at-cut-off check. */
+  endedSessions(since: number): { id: string; pubkey: string; bytes: number; ticks: number; reason: string | null; client: string | null }[] {
+    return (this.db.prepare(`SELECT x.id, x.sharer_pubkey AS pubkey, x.bytes, x.ticks_paid AS ticks, x.end_reason AS reason, x.client
+      FROM sessions x JOIN sharers s ON s.pubkey = x.sharer_pubkey
+      WHERE x.ended_at >= ? AND x.end_reason != 'gateway restart' AND s.cohort != 'test'`).all(since) as { id: string; pubkey: string; bytes: number; ticks: number; reason: string | null; client: string | null }[])
+      .map((r) => ({ ...r, bytes: Number(r.bytes), ticks: Number(r.ticks) }));
+  }
+
+  /** Every non-test sharer: when it joined, when it first got paid, its longest session, its last session, its hub channel. */
+  sharerJourneys(now = Date.now(), includeTest = false): SharerJourney[] {
+    return (this.db.prepare(`
+      SELECT s.pubkey, s.country, s.cohort, s.created_at AS joined,
+        (SELECT MIN(p.settled_at) FROM payouts p WHERE p.sharer_pubkey = s.pubkey AND p.status = 'success') AS first_paid,
+        (SELECT MAX(COALESCE(x.ended_at, :now) - x.started_at) FROM sessions x WHERE x.sharer_pubkey = s.pubkey) AS longest_ms,
+        (SELECT MAX(x.started_at) FROM sessions x WHERE x.sharer_pubkey = s.pubkey) AS last_session,
+        (SELECT COUNT(DISTINCT x.started_at / 86400000) FROM sessions x WHERE x.sharer_pubkey = s.pubkey) AS days_active,
+        (SELECT h.state FROM hub_channels h WHERE h.pubkey = s.pubkey) AS channel,
+        (SELECT COUNT(*) FROM sponsorships y WHERE y.pubkey = s.pubkey AND y.status != 'failed') AS sponsored
+      FROM sharers s WHERE :all = 1 OR s.cohort != 'test'`).all({ now, all: includeTest ? 1 : 0 }) as Record<string, unknown>[])
+      .map((r) => ({
+        pubkey: String(r.pubkey), country: String(r.country), cohort: String(r.cohort), joined: Number(r.joined),
+        firstPaid: r.first_paid == null ? null : Number(r.first_paid), longestMs: Number(r.longest_ms ?? 0),
+        lastSession: r.last_session == null ? null : Number(r.last_session), daysActive: Number(r.days_active ?? 0),
+        channel: (r.channel as string | null) ?? null, sponsored: Number(r.sponsored ?? 0),
+      }));
+  }
+
+  /**
+   * Countries and exit networks seen in non-test sessions. Only sessions ended since the pilot
+   * build (client recorded) count: they carry the routed, verified country; older rows hold the
+   * country the sharer declared, which may not be where it is.
+   */
+  sessionFootprint(): { countries: { country: string; sharers: number }[]; networks: { country: string; network: string }[] } {
+    const countries = (this.db.prepare(`SELECT x.country, COUNT(DISTINCT x.sharer_pubkey) AS sharers
+      FROM sessions x JOIN sharers s ON s.pubkey = x.sharer_pubkey WHERE s.cohort != 'test' AND x.client IS NOT NULL GROUP BY x.country ORDER BY sharers DESC`).all() as { country: string; sharers: number }[])
+      .map((r) => ({ country: r.country, sharers: Number(r.sharers) }));
+    const networks = this.db.prepare(`SELECT DISTINCT x.country, x.network FROM sessions x JOIN sharers s ON s.pubkey = x.sharer_pubkey
+      WHERE s.cohort != 'test' AND x.network IS NOT NULL`).all() as { country: string; network: string }[];
+    return { countries, networks };
+  }
+
+  /** LocalView fetches since `since`: how many needed failover, and how many of those still finished. */
+  failoverStats(since: number): { fetches: number; failovers: number; recovered: number } {
+    const r = this.db.prepare(`SELECT COUNT(*) AS n, SUM(legs > 1) AS f, SUM(legs > 1 AND outcome = 'ok') AS ok FROM localview_fetches WHERE created_at >= ?`).get(since) as { n: number; f: number | null; ok: number | null };
+    return { fetches: Number(r.n), failovers: Number(r.f ?? 0), recovered: Number(r.ok ?? 0) };
+  }
+
+  setSharerCohort(pubkey: string, cohort: "pilot" | "team" | "test"): boolean {
+    return this.db.prepare("UPDATE sharers SET cohort = ? WHERE pubkey = ?").run(cohort, pubkey).changes > 0;
+  }
+
+  sharerCohorts(): { cohort: string; n: number }[] {
+    return (this.db.prepare("SELECT cohort, COUNT(*) AS n FROM sharers GROUP BY cohort").all() as { cohort: string; n: number }[]).map((r) => ({ cohort: r.cohort, n: Number(r.n) }));
+  }
+
+  /** Raw pilot data for export (no buyer ids, IPs or visited URLs). */
+  exportRows(table: "payouts" | "sessions" | "localview", since: number): Record<string, unknown>[] {
+    if (table === "payouts") {
+      return this.db.prepare(`SELECT p.payment_hash, p.sharer_pubkey, p.session_id, p.seq, p.amount, p.fee, p.status, p.latency_ms, p.created_at, p.settled_at, p.country
+        FROM payouts p JOIN sharers s ON s.pubkey = p.sharer_pubkey WHERE p.created_at >= ? AND s.cohort != 'test' ORDER BY p.created_at`).all(since) as Record<string, unknown>[];
+    }
+    if (table === "sessions") {
+      return this.db.prepare(`SELECT x.id, x.sharer_pubkey, x.country, x.client, x.started_at, x.ended_at, x.end_reason, x.bytes, x.ticks_paid, x.earned, s.cohort
+        FROM sessions x JOIN sharers s ON s.pubkey = x.sharer_pubkey WHERE x.started_at >= ? AND s.cohort != 'test' ORDER BY x.started_at`).all(since) as Record<string, unknown>[];
+    }
+    return this.db.prepare(`SELECT id, country, exit_country, status, bytes, ms, legs, CASE WHEN outcome = 'ok' THEN 'ok' ELSE 'failed' END AS outcome, buyer_id IS NULL AS sandbox, created_at
+      FROM localview_fetches WHERE created_at >= ? ORDER BY created_at`).all(since) as Record<string, unknown>[];
+  }
+
+  addFeedback(f: { role: string; rating: number; text: string; country: string | null; quoteOk: boolean; source: string }, now = Date.now()): number {
+    return Number(this.db.prepare("INSERT INTO feedback (role, rating, text, country, quote_ok, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(f.role, f.rating, f.text, f.country, f.quoteOk ? 1 : 0, f.source, now).lastInsertRowid);
+  }
+
+  feedbackCountSince(source: string, since: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM feedback WHERE source = ? AND created_at >= ?").get(source, since) as { n: number }).n);
+  }
+
+  feedback(opts: { publicOnly: boolean; limit?: number }): FeedbackRow[] {
+    const where = opts.publicOnly ? "WHERE quote_ok = 1 AND approved = 1" : "";
+    return (this.db.prepare(`SELECT id, role, rating, text, country, quote_ok, approved, created_at FROM feedback ${where} ORDER BY created_at DESC LIMIT ?`).all(opts.limit ?? 50) as Record<string, unknown>[])
+      .map((r) => ({ id: Number(r.id), role: String(r.role), rating: Number(r.rating), text: String(r.text), country: (r.country as string | null) ?? null,
+        quoteOk: Number(r.quote_ok) === 1, approved: Number(r.approved) === 1, createdAt: Number(r.created_at) }));
+  }
+
+  feedbackSummary(): { count: number; avgRating: number | null; byRole: Record<string, number> } {
+    const rows = this.db.prepare("SELECT role, COUNT(*) AS n, AVG(rating) AS avg FROM feedback GROUP BY role").all() as { role: string; n: number; avg: number }[];
+    const count = rows.reduce((a, r) => a + Number(r.n), 0);
+    const avg = count ? rows.reduce((a, r) => a + Number(r.avg) * Number(r.n), 0) / count : null;
+    return { count, avgRating: avg === null ? null : Math.round(avg * 10) / 10, byRole: Object.fromEntries(rows.map((r) => [r.role, Number(r.n)])) };
+  }
+
+  setFeedbackApproved(id: number, approved: boolean): boolean {
+    return this.db.prepare("UPDATE feedback SET approved = ? WHERE id = ?").run(approved ? 1 : 0, id).changes > 0;
   }
 
   /** Bytes a sandbox visitor has fetched since `since` (rate limit for the free demo). */
@@ -383,4 +519,18 @@ export class Repo {
       'Free LocalView demo fetches, paid for by the operator and capped per visitor.', 'approved', ?, ?)`).run(id, now, now);
     return id;
   }
+}
+
+export interface ReliabilityRow {
+  pubkey: string; country: string; cohort: string; client: string | null; sessions: number; online_ms: number; drops: number;
+  streams: number; streams_failed: number; paid: number; pay_failed: number;
+}
+
+export interface SharerJourney {
+  pubkey: string; country: string; cohort: string; joined: number; firstPaid: number | null; longestMs: number;
+  lastSession: number | null; daysActive: number; channel: string | null; sponsored: number;
+}
+
+export interface FeedbackRow {
+  id: number; role: string; rating: number; text: string; country: string | null; quoteOk: boolean; approved: boolean; createdAt: number;
 }

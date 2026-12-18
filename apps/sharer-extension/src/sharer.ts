@@ -25,7 +25,7 @@ import { VERSION, type Job, type Status } from "./shared.ts";
 const POLL_MS = 150;
 const STALE_DUE_MS = 15_000;
 const WS_HIGH = 4 * 1024 * 1024;
-const KEPT_HEADERS = ["content-language", "cache-control", "last-modified", "etag", "server", "vary", "x-cache", "cf-ray", "age"];
+const KEPT_HEADERS = ["content-language", "cache-control", "last-modified", "etag", "server", "vary", "x-cache", "cf-ray", "age", "accept-ranges", "content-range", "content-length", "content-encoding"];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const localHour = (tz: string) => Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(new Date()));
@@ -180,7 +180,7 @@ class Session {
   }
 
   // ── fetch jobs ───────────────────────────────────────────────────────────
-  async onFetch(streamId: number, url: string, category: Category, maxBytes: number) {
+  async onFetch(streamId: number, url: string, category: Category, maxBytes: number, resume?: { from: number; ifRange: string }) {
     const s = this.store.settings;
     const refuse = (reason: string, job?: Job) => {
       this.send({ type: "open_failed", streamId, reason: reason.slice(0, 200) });
@@ -203,7 +203,11 @@ class Session {
     const headTimer = setTimeout(() => abort.abort("no response in 20 s"), 20_000);
     try {
       // credentials: "omit" — the sharer's own cookies and logins never go into a buyer's request.
-      const res = await fetch(checked.url, { credentials: "omit", redirect: "follow", cache: "no-store", referrerPolicy: "no-referrer", signal: abort.signal });
+      // resume: another sharer dropped mid-download; fetch only the rest, if the page is unchanged.
+      const res = await fetch(checked.url, {
+        credentials: "omit", redirect: "follow", cache: "no-store", referrerPolicy: "no-referrer", signal: abort.signal,
+        headers: resume ? { Range: `bytes=${resume.from}-`, "If-Range": resume.ifRange } : undefined,
+      });
       clearTimeout(headTimer);
       const final = checkFetchUrl(res.url || checked.url.toString());
       if (!final.ok) { abort.abort(); this.running.delete(streamId); return refuse(`redirected to a refused URL: ${final.reason}`, job); }
@@ -395,7 +399,7 @@ export class BrowserSharer {
           this.changed();
           return;
         case "fetch":
-          void this.session?.onFetch(m.streamId, m.url, m.category, m.maxBytes);
+          void this.session?.onFetch(m.streamId, m.url, m.category, m.maxBytes, m.resume);
           return;
         case "open":
           ws.send(encodeMessage({ type: "open_failed", streamId: m.streamId, reason: "browser sharers only run fetch jobs" }));

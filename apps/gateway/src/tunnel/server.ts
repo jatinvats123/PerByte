@@ -22,6 +22,8 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
   private readonly sessions = new Map<string, SharerSession>();
   private readonly byPubkey = new Map<string, SharerSession>();
   private readonly heartbeat: NodeJS.Timeout;
+  /** Reliability score (0–100) per sharer pubkey, for routing; unset means every sharer ties. */
+  scoreOf: ((pubkey: string) => number) | null = null;
 
   constructor(private readonly repo: Repo, private readonly terms: PaymentTerms, private readonly log: Logger, private readonly opts: { trustProxy?: boolean } = {}) {
     super();
@@ -51,15 +53,19 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
 
   /**
    * Picks a sharer for a buyer stream: right country (if requested), not paused, accepting the
-   * category, fewest active streams first.
+   * category, not in `exclude` (sharers that already failed this request). Among those: not busy
+   * first, then the best reliability score less a penalty per active stream (spreads the load).
    */
-  pick(category: Category, country?: string, capability: Capability = "connect"): SharerSession | null {
+  pick(category: Category, country?: string, capability: Capability = "connect", exclude?: ReadonlySet<string>): SharerSession | null {
     let best: SharerSession | null = null;
+    let bestRank = -Infinity;
     for (const s of this.sessions.values()) {
       if (country && s.country !== country) continue;
+      if (exclude?.has(s.pubkey)) continue;
       if (!s.can(capability)) continue;
       if (!s.accepts(category)) continue;
-      if (!best || (best.busy && !s.busy) || (best.busy === s.busy && s.activeStreams < best.activeStreams)) best = s;
+      const rank = (this.scoreOf?.(s.pubkey) ?? 0) - 15 * s.activeStreams;
+      if (!best || (best.busy && !s.busy) || (best.busy === s.busy && rank > bestRank)) { best = s; bestRank = rank; }
     }
     return best;
   }
@@ -135,7 +141,8 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
     session.on("closed", (reason) => {
       this.sessions.delete(id);
       if (this.byPubkey.get(pubkey) === session) this.byPubkey.delete(pubkey);
-      this.repo.endSession(id, reason, { bytes: session.observedBytes, ticksPaid: session.guard.ticksPaid, earned: session.earned });
+      this.repo.endSession(id, reason, { bytes: session.observedBytes, ticksPaid: session.guard.ticksPaid, earned: session.earned },
+        Date.now(), { client: session.info.client, network: session.exit?.org ?? null, country: session.country });
       this.repo.touchSharer(pubkey);
       this.log.info({ session: id, reason, bytes: session.observedBytes }, "sharer session ended");
     });

@@ -38,6 +38,8 @@ export interface FetchRequest {
   category: Category;
   buyerRef: string;
   maxBytes: number;
+  /** Failover: fetch only bytes from `from` on, if unchanged since the first sharer's response. */
+  resume?: { from: number; ifRange: string };
 }
 
 export interface FetchHeadInfo {
@@ -236,7 +238,7 @@ export class SharerSession extends EventEmitter<SessionEvents> {
         timer,
       });
       this.streams.set(id, stream);
-      this.send({ type: "fetch", streamId: id, url: req.url, category: req.category, buyerRef: req.buyerRef, maxBytes: req.maxBytes });
+      this.send({ type: "fetch", streamId: id, url: req.url, category: req.category, buyerRef: req.buyerRef, maxBytes: req.maxBytes, ...(req.resume ? { resume: req.resume } : {}) });
     });
   }
 
