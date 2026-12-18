@@ -70,6 +70,11 @@ services:
       # Optional testnet sponsorship of new sharers' channel deposits (key file inside the data volume).
       PERBYTE_SPONSOR_KEY_FILE: ${PERBYTE_SPONSOR_KEY_FILE:-}
       PERBYTE_SPONSOR_CKB: ${PERBYTE_SPONSOR_CKB:-300}
+      # Buyer wallet (off unless 1): LocalView visitors pay per MiB from a Fiber node in their own browser.
+      PERBYTE_BUYER_WALLET: ${PERBYTE_BUYER_WALLET:-0}
+      PERBYTE_BUYER_WALLET_FUND_CKB: ${PERBYTE_BUYER_WALLET_FUND_CKB:-300}
+      PERBYTE_BUYER_WALLET_CHANNEL_CKB: ${PERBYTE_BUYER_WALLET_CHANNEL_CKB:-200}
+      PERBYTE_BUYER_WALLET_DAILY_CAP: ${PERBYTE_BUYER_WALLET_DAILY_CAP:-20}
       PERBYTE_SPONSOR_DAILY_CAP: ${PERBYTE_SPONSOR_DAILY_CAP:-20}
       # Tunnels arrive through Caddy: the sharer's address is in X-Forwarded-For (used to verify its exit).
       PERBYTE_TRUST_PROXY: "1"

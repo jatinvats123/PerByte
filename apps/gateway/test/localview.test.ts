@@ -49,12 +49,17 @@ class FakeHub {
   readonly channels: Channel[] = [];
   readonly opened: { pubkey: string; funding_amount: string; public?: boolean }[] = [];
   readyAfterMs = 30;
+  /** Opens refused as fnn does before the peer's Init message arrives. */
+  initFailures = 0;
+  openAttempts = 0;
   node() {
     return {
       nodeInfo: async () => ({ pubkey: this.pubkey }) as never,
       listPeers: async () => [...this.peers].map((pubkey) => ({ pubkey, address: "/ip4/1.2.3.4/tcp/1" })),
       listChannels: async (p: { pubkey?: string } = {}) => this.channels.filter((c) => !p.pubkey || c.pubkey === p.pubkey),
       openChannel: async (p: { pubkey: string; funding_amount: string; public?: boolean }) => {
+        this.openAttempts += 1;
+        if (this.initFailures-- > 0) throw new Error(`hub-node.open_channel: Invalid parameter: Peer Pubkey(${p.pubkey})'s feature not found, waiting for peer to send Init message`);
         this.opened.push(p);
         const c = {
           channel_id: "0x" + crypto.randomBytes(32).toString("hex"), pubkey: p.pubkey, is_acceptor: false, is_public: false, is_one_way: false,
@@ -276,6 +281,7 @@ async function browserSharer(api: string, pubkey: string, token: string, page: B
 
 test("a browser sharer gets a sponsored deposit and a hub channel before any traffic, then serves fetch jobs", async () => {
   const hub = new FakeHub();
+  hub.initFailures = 2; // the hub lists the peer before its Init message arrives
   const sponsor = { sent: [] as string[] };
   const { call, api, gw } = await setup({ hub, sponsor, agent: false, fetcher: undefined, env: { PERBYTE_CHANNEL_FUNDING_CKB: "300" } });
   const pubkey = "03" + crypto.randomBytes(32).toString("hex");
@@ -292,6 +298,7 @@ test("a browser sharer gets a sponsored deposit and a hub channel before any tra
   assert.deepEqual(b.liquidity.filter((s, i, a) => a.indexOf(s) === i), ["checking", "waiting_peer", "sponsoring", "opening", "ready"]);
   assert.deepEqual(sponsor.sent, [String(300n * 100_000_000n)], "one 300 CKB deposit (channel accept + rulebook cell)");
   assert.equal(hub.opened.length, 1);
+  assert.equal(hub.openAttempts, 3, "opens refused before the peer's Init are retried");
   assert.equal(hub.opened[0]!.funding_amount, "0x" + (300n * 100_000_000n).toString(16));
   assert.equal(hub.opened[0]!.public, false);
   const session = gw.tunnels.list()[0]!;
@@ -313,6 +320,24 @@ test("a browser sharer gets a sponsored deposit and a hub channel before any tra
   await until(() => again.liquidity.includes("ready"), "ready again");
   assert.equal(hub.opened.length, 1);
   assert.equal(sponsor.sent.length, 1);
+});
+
+test("a browser sharer that reconnects while its channel is opening still gets the channel", async () => {
+  const hub = new FakeHub();
+  hub.readyAfterMs = 600;
+  const { call, api, gw } = await setup({ hub, sponsor: null, agent: false, fetcher: undefined });
+  const pubkey = "03" + crypto.randomBytes(32).toString("hex");
+  hub.peers.add(pubkey);
+  const reg = await call("POST", "/api/sharers/register", { fiberPubkey: pubkey, country: "NG" });
+  const b = await browserSharer(api, pubkey, reg.json.token, PAGE());
+  await until(() => b.liquidity.includes("opening"), "opening");
+  b.ws.close(); // the browser restarts mid-open
+  await until(() => gw.tunnels.list().length === 0, "session closed");
+  const again = await browserSharer(api, pubkey, reg.json.token, PAGE());
+  cleanups.push(() => again.ws.close());
+  await until(() => again.liquidity.includes("ready"), "the new session is told its channel is ready", 5_000);
+  assert.equal(hub.opened.length, 1, "no second channel");
+  assert.equal(gw.tunnels.list()[0]!.hopHints.length, 1);
 });
 
 test("a desktop agent never gets fetch jobs it did not announce, and browser sharers never get CONNECT tunnels", async () => {
