@@ -356,10 +356,6 @@ Stack: fnn 0.10.1, `@nervosnetwork/fiber-js` 0.10.1, `@ckb-ccc/core` 1.25.0, Nod
 
 We'd still like to add someone for growth and partnerships, to reach sharers and business buyers.
 
-## How we used AI
-
-We used Claude to help with market research, parts of the code and editing these docs. We reviewed what it produced, ran it against the live testnet, and the numbers above come from our own gateway and from CKB, not from a model.
-
 ## More docs
 
 - [docs/TECHNICAL.md](docs/TECHNICAL.md): architecture and the money loop
