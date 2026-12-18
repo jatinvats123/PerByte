@@ -293,7 +293,18 @@ export const EXTENSION_ZIP = "/downloads/perbyte-sharer-extension.zip";
 export const gateway = {
   pilot: () => request<PilotReport>(GATEWAY, "GET", "/api/network/pilot"),
   feedback: (f: FeedbackInput) => request<{ ok: true; id: number }>(GATEWAY, "POST", "/api/feedback", { body: f }),
-  health: () => request<Health>(GATEWAY, "GET", "/health"),
+  /** The gateway answers 503 (with the same body) while its Fiber node is down: still a usable answer. */
+  health: async (): Promise<Health> => {
+    let res: Response;
+    try {
+      res = await fetch(`${GATEWAY}/health`);
+    } catch {
+      throw new ApiError(0, "unreachable", "Cannot reach the PerByte gateway.");
+    }
+    const body = (await res.json().catch(() => null)) as Health | null;
+    if ((res.ok || res.status === 503) && body?.terms) return body;
+    throw new ApiError(res.status, "error", `Request failed (${res.status}).`);
+  },
   network: () => request<NetworkStats>(GATEWAY, "GET", "/api/network"),
   signup: (b: BuyerSignup) => request<{ id: string; status: string }>(GATEWAY, "POST", "/api/buyers", { body: b }),
   me: (key: string) => request<BuyerMe>(GATEWAY, "GET", "/api/buyer/me", { token: key }),
