@@ -8,14 +8,23 @@ import tailwindcss from "@tailwindcss/vite";
 const gateway = process.env.PERBYTE_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const agent = process.env.PERBYTE_AGENT_URL ?? "http://127.0.0.1:7777";
 
+const isolationHeaders = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "credentialless",
+};
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    headers: isolationHeaders,
     proxy: {
       "/api": { target: gateway, changeOrigin: true },
       "/health": { target: gateway, changeOrigin: true },
       "/agent": { target: agent, changeOrigin: true, rewrite: (p) => p.replace(/^\/agent/, "") },
     },
+  },
+  preview: {
+    headers: isolationHeaders,
   },
 });

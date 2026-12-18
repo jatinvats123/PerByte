@@ -273,4 +273,82 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
         WHERE client IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payouts p WHERE p.session_id = sessions.id AND p.country IS NOT NULL);
     `,
   },
+  {
+    id: 7,
+    name: "localview showcase: recorded sandbox fetches",
+    // Persisted snapshots of complete sandbox-host LocalView fetches so the demo stays informative
+    // when no home sharer is online. Never stores buyer URLs, unmasked IPs or buyer identity.
+    sql: `
+      CREATE TABLE localview_showcase (
+        id            TEXT PRIMARY KEY,
+        created_at    INTEGER NOT NULL,
+        country       TEXT NOT NULL,
+        url           TEXT NOT NULL,
+        final_url     TEXT NOT NULL,
+        exit_country  TEXT,
+        exit_network  TEXT,
+        exit_city     TEXT,
+        exit_ip       TEXT NOT NULL,
+        exit_verified INTEGER NOT NULL DEFAULT 0,
+        sharer        TEXT NOT NULL,
+        client        TEXT NOT NULL,
+        status        INTEGER NOT NULL,
+        bytes         INTEGER NOT NULL,
+        first_byte_ms INTEGER NOT NULL,
+        total_ms      INTEGER NOT NULL,
+        facts         TEXT NOT NULL,
+        legs          TEXT NOT NULL,
+        receipts      TEXT NOT NULL,
+        content_type  TEXT NOT NULL,
+        html          TEXT
+      );
+      CREATE INDEX localview_showcase_country ON localview_showcase(country, created_at DESC);
+    `,
+  },
+  {
+    id: 8,
+    name: "buyer wallet: hold-invoice orders, ticks and testnet funding",
+    sql: `
+      CREATE TABLE localview_orders (
+        id          TEXT PRIMARY KEY,
+        visitor     TEXT NOT NULL,
+        url         TEXT NOT NULL,
+        countries   TEXT NOT NULL,
+        max_bytes   INTEGER NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('open','running','completed','expired','failed')),
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        finished_at INTEGER
+      );
+      CREATE INDEX localview_orders_status ON localview_orders(status, created_at);
+      CREATE INDEX localview_orders_visitor ON localview_orders(visitor, created_at);
+
+      CREATE TABLE localview_order_ticks (
+        order_id     TEXT NOT NULL REFERENCES localview_orders(id),
+        country      TEXT NOT NULL,
+        seq          INTEGER NOT NULL,
+        payment_hash TEXT NOT NULL UNIQUE,
+        preimage     TEXT NOT NULL,
+        invoice      TEXT NOT NULL,
+        amount       TEXT NOT NULL,
+        status       TEXT NOT NULL CHECK (status IN ('open','received','settled','refunded')),
+        updated_at   INTEGER NOT NULL,
+        PRIMARY KEY (order_id, country, seq)
+      );
+      CREATE INDEX localview_order_ticks_order ON localview_order_ticks(order_id);
+
+      CREATE TABLE buyer_wallet_funding (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        visitor     TEXT NOT NULL,
+        lock_args   TEXT NOT NULL,
+        amount      TEXT NOT NULL,
+        tx_hash     TEXT,
+        status      TEXT NOT NULL CHECK (status IN ('sent','committed','failed')),
+        error       TEXT,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX buyer_wallet_funding_visitor ON buyer_wallet_funding(visitor, created_at);
+      CREATE INDEX buyer_wallet_funding_created ON buyer_wallet_funding(created_at);
+    `,
+  },
 ];

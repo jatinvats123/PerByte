@@ -3,14 +3,15 @@ import { Link } from "react-router";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowRight, Broadcast, Eye, HandCoins, Lightning, LockKey, Prohibit, ShieldCheck, Timer } from "@phosphor-icons/react";
 import { gateway } from "../lib/api.ts";
-import { useAsync } from "../lib/hooks.ts";
-import { bytes, ckb, countryName } from "../lib/format.ts";
+import { useAsync, useNow } from "../lib/hooks.ts";
+import { ago, bytes, ckb, countryName } from "../lib/format.ts";
 import { Skeleton, cx } from "../components/ui.tsx";
 import { Reveal } from "../components/Reveal.tsx";
 
 function LiveNetwork() {
   const net = useAsync(() => gateway.network(), [], 5000);
   const health = useAsync(() => gateway.health(), [], 10000);
+  const now = useNow(30_000);
   const reduce = useReducedMotion();
   const countries = Object.entries(net.data?.byCountry ?? {}).sort((a, b) => b[1] - a[1]);
   const terms = health.data?.terms;
@@ -54,7 +55,9 @@ function LiveNetwork() {
       <div className="border-t border-line px-5 py-4">
         <p className="mb-3 text-sm text-ink-3">Where they are</p>
         {net.loading ? <Skeleton className="h-6 w-2/3" /> : countries.length === 0 ? (
-          <p className="text-sm text-ink-2">No one is sharing at this moment.</p>
+          <p className="text-sm text-ink-2">
+            {net.data?.lastSeenAt ? `Last sharer seen ${ago(net.data.lastSeenAt, now)}.` : "No one is sharing at this moment."}
+          </p>
         ) : (
           <ul className="flex flex-wrap gap-2">
             {countries.map(([code, n]) => (

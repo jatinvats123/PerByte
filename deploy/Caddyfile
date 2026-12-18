@@ -14,16 +14,21 @@
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-Frame-Options "DENY"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "credentialless"
 		# The sharer dashboard talks to the visitor's own agent on loopback (127.0.0.1:7777).
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://127.0.0.1:7777 http://localhost:7777 https://testnet.ckbapp.dev; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		# The optional buyer Fiber wallet runs WASM + inline blob workers and dials wss://fiber.<domain>.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://127.0.0.1:7777 http://localhost:7777 https://testnet.ckbapp.dev wss://fiber.{$PERBYTE_DOMAIN}; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		-Server
 	}
 
 	# LocalView page previews carry their own, stricter policy (set by the gateway): no scripts,
-	# images and styles from https only, framable by this site alone.
+	# images and styles from https only, framable by this site alone. COEP/CORP match the parent page.
 	@preview path /api/localview/view/*
 	header @preview {
 		Content-Security-Policy "default-src 'none'; img-src https: data:; style-src https: 'unsafe-inline'; font-src https: data:; media-src https:; sandbox; frame-ancestors 'self'"
+		Cross-Origin-Embedder-Policy "credentialless"
+		Cross-Origin-Resource-Policy "same-origin"
 		X-Frame-Options "SAMEORIGIN"
 	}
 

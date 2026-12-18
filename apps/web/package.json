@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
+    "build:wallet": "node wallet/build.mjs",
+    "build": "npm run build:wallet && tsc -p tsconfig.json && vite build",
     "preview": "vite preview"
   },
   "devDependencies": {

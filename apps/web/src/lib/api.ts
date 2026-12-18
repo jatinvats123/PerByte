@@ -57,19 +57,55 @@ export interface PaymentTerms {
   currency: string;
 }
 
+export interface BuyerWalletConfig {
+  enabled: boolean;
+  fundCkb: number;
+  channelCkb: number;
+}
+
 export interface NetworkStats {
   sharersOnline: number;
   sharersAvailable: number;
+  lastSeenAt: number | null;
   byCountry: Record<string, number>;
   pricing: { sharerPerMiB: string; buyerPerMiB: string; currency: string };
   proxy: ProxyAddress;
   hub: string | null;
   hubWss?: string | null;
+  hubPubkey?: string | null;
+  buyerWallet?: BuyerWalletConfig;
   sharers?: { country: string; declaredCountry: string; network: string | null; verified: boolean; client: "agent" | "browser"; capabilities: string[]; liquidity: string; paused: boolean }[];
 }
 
 // ── LocalView ──────────────────────────────────────────────────────────────
 export interface LocalViewCountry { country: string; sharers: number; networks: string[]; verified: number; browser: number }
+
+export interface LocalViewReceipt {
+  paymentHash: string;
+  preimage: string | null;
+  amount: string;
+  fee: string | null;
+  latencyMs: number | null;
+  settledAt: number | null;
+}
+
+export interface LocalViewShowcase {
+  id: string;
+  recordedAt: number;
+  country: string;
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  preview: { path: string; rawPath: string } | null;
+  bytes: number;
+  timing: { firstByteMs: number; totalMs: number };
+  exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
+  sharer: string;
+  facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
+  legs: { sharer: string; country: string; network: string | null; client: "agent" | "browser"; bytes: number; resumedFrom: number | null; outcome: string }[];
+  receipts: LocalViewReceipt[];
+}
 
 export interface LocalViewResult {
   id: string;
@@ -86,11 +122,44 @@ export interface LocalViewResult {
   exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
   sharer: string;
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
-  billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
-  payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
+  billing: { mode: "sandbox" | "buyer" | "wallet"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
+  payments: { paymentHash: string; preimage?: string | null; amount: string; fee: string | null; latencyMs: number | null }[];
   complete?: boolean;
   /** One per sharer that worked on the fetch; two or more means a sharer dropped and another resumed. */
   legs?: { sharer: string; country: string; network: string | null; client: "agent" | "browser"; bytes: number; resumedFrom: number | null; outcome: string }[];
+}
+
+export interface LocalViewOrderInvoice {
+  country: string;
+  seq: number;
+  invoice: string;
+  paymentHash: string;
+  amount: string;
+}
+
+export interface LocalViewOrderCreated {
+  orderId: string;
+  url: string;
+  countries: string[];
+  maxBytes: number;
+  invoices: LocalViewOrderInvoice[];
+  expiresAt: number;
+  hopHints?: { pubkey: string; channel_outpoint: string; fee_rate: string; tlc_expiry_delta: string }[];
+}
+
+export interface LocalViewOrderTick {
+  country: string;
+  seq: number;
+  paymentHash: string;
+  amount: string;
+  status: "settled" | "refunded";
+  preimage?: string;
+}
+
+export interface LocalViewOrderRun {
+  orderId: string;
+  results: { country: string; ok: boolean; result?: LocalViewResult; error?: string }[];
+  ticks: LocalViewOrderTick[];
 }
 
 export interface Health {
@@ -240,9 +309,12 @@ export const gateway = {
     proof: (hash: string) => request<LiveProof>(GATEWAY, "GET", `/api/live/proof/${hash}`),
   },
   localview: {
-    countries: () => request<{ countries: LocalViewCountry[]; pricePerMiB: string; maxBytes: number }>(GATEWAY, "GET", "/api/localview/countries"),
+    countries: () => request<{ countries: LocalViewCountry[]; pricePerMiB: string; maxBytes: number; buyerWallet?: BuyerWalletConfig }>(GATEWAY, "GET", "/api/localview/countries"),
+    recent: () => request<{ fetches: LocalViewShowcase[] }>(GATEWAY, "GET", "/api/localview/recent"),
     usage: () => request<{ fetches: number; bytes: number; limits: { fetches: number; bytes: number } }>(GATEWAY, "GET", "/api/localview/usage"),
     fetch: (url: string, country: string, key?: string | null) => request<LocalViewResult>(GATEWAY, "POST", "/api/localview/fetch", { body: { url, country }, token: key ?? null }),
+    order: (url: string, countries: string[]) => request<LocalViewOrderCreated>(GATEWAY, "POST", "/api/localview/order", { body: { url, countries } }),
+    runOrder: (orderId: string) => request<LocalViewOrderRun>(GATEWAY, "POST", `/api/localview/order/${orderId}/run`),
   },
   admin: {
     buyers: (token: string | null, status?: string) => request<AdminBuyer[]>(GATEWAY, "GET", `/api/admin/buyers${status ? `?status=${status}` : ""}`, { token }),

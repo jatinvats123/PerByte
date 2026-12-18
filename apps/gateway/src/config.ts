@@ -78,6 +78,18 @@ const Env = z.object({
   PERBYTE_RULEBOOKS: z.enum(["0", "1"]).optional(),
   /** Minutes between receipt-root anchors (needs the operator wallet, PERBYTE_SPONSOR_KEY_FILE); 0 = off. */
   PERBYTE_ANCHOR_EVERY_MIN: z.coerce.number().int().min(0).max(1440).default(60),
+  /** Enables non-custodial in-browser Fiber buyer wallet + per-MiB hold-invoice LocalView orders (testnet only). */
+  PERBYTE_BUYER_WALLET: z.enum(["0", "1", "true", "false"]).default("0"),
+  /** Testnet CKB sent once per visitor/day to fund a browser buyer wallet (channel + fees). */
+  PERBYTE_BUYER_WALLET_FUND_CKB: z.coerce.number().int().min(150).max(2000).default(500),
+  /** Channel size in CKB opened from the browser buyer wallet to the hub. */
+  PERBYTE_BUYER_WALLET_CHANNEL_CKB: z.coerce.number().int().min(100).max(1000).default(300),
+  /** Global daily cap on sponsored browser buyer wallet fundings. */
+  PERBYTE_BUYER_WALLET_DAILY_CAP: z.coerce.number().int().min(0).max(1000).default(20),
+  /** Max hold-invoice LocalView orders per visitor per hour. */
+  PERBYTE_BUYER_WALLET_ORDERS_PER_HOUR: z.coerce.number().int().min(1).max(500).default(30),
+  /** Cancel unrun hold-invoice orders after this many ms so buyer HTLCs are never held long. */
+  PERBYTE_BUYER_WALLET_SWEEP_MS: z.coerce.number().int().min(100).max(300_000).default(60_000),
   PERBYTE_LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error"]).default("info"),
 });
 
@@ -96,6 +108,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const publicProxy = new URL(e.PERBYTE_PUBLIC_PROXY_URL ?? `${tls ? "https" : "http"}://${e.PERBYTE_PROXY_HOST}:${e.PERBYTE_PROXY_PORT}`);
   if (e.PERBYTE_BUYER_PRICE_PER_MIB <= e.PERBYTE_SHARER_PRICE_PER_MIB) {
     throw new Error("PERBYTE_BUYER_PRICE_PER_MIB must exceed PERBYTE_SHARER_PRICE_PER_MIB (otherwise every MiB loses money)");
+  }
+  const buyerWalletEnabled = e.PERBYTE_BUYER_WALLET === "1" || e.PERBYTE_BUYER_WALLET === "true";
+  if (buyerWalletEnabled && e.PERBYTE_FIBER_CURRENCY === "Fibb") {
+    throw new Error("PERBYTE_BUYER_WALLET is testnet only (cannot be enabled with Fibb mainnet currency)");
   }
   const sharerPricePerTick = (e.PERBYTE_SHARER_PRICE_PER_MIB * BigInt(e.PERBYTE_TICK_BYTES)) / BigInt(1024 * 1024);
   return {
@@ -137,6 +153,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       sandboxFetchesPerDay: e.PERBYTE_SANDBOX_FETCHES_PER_DAY,
       sandboxBytesPerDay: e.PERBYTE_SANDBOX_BYTES_PER_DAY,
       maxBytes: e.PERBYTE_LOCALVIEW_MAX_BYTES,
+    },
+    buyerWallet: {
+      enabled: e.PERBYTE_BUYER_WALLET === "1" || e.PERBYTE_BUYER_WALLET === "true",
+      fundShannons: BigInt(e.PERBYTE_BUYER_WALLET_FUND_CKB) * 100_000_000n,
+      fundCkb: e.PERBYTE_BUYER_WALLET_FUND_CKB,
+      channelCkb: e.PERBYTE_BUYER_WALLET_CHANNEL_CKB,
+      dailyCap: e.PERBYTE_BUYER_WALLET_DAILY_CAP,
+      ordersPerHour: e.PERBYTE_BUYER_WALLET_ORDERS_PER_HOUR,
+      sweepAfterMs: e.PERBYTE_BUYER_WALLET_SWEEP_MS,
     },
     ledger: {
       rulebooks: e.PERBYTE_RULEBOOKS ? e.PERBYTE_RULEBOOKS === "1" : e.PERBYTE_ENV === "production",
