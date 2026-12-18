@@ -2,7 +2,7 @@
 
 **Share the home internet you aren't using and get paid for every megabyte, about a second after it moves, over [Fiber Network](https://www.fiber.world/).**
 
-[Live site](https://52-65-209-103.sslip.io) · [Demo video](VIDEO_LINK_HERE) · [Try LocalView](https://52-65-209-103.sslip.io/localview) · [Receipts](https://52-65-209-103.sslip.io/live) · [Live pilot numbers](https://52-65-209-103.sslip.io/network) · [What's not proven yet](NOT-VERIFIED.md)
+[Live site](https://52-65-209-103.sslip.io) · [Demo video](https://youtu.be/TF2HQ_bbHcU) · [Try LocalView](https://52-65-209-103.sslip.io/localview) · [Receipts](https://52-65-209-103.sslip.io/live) · [Live pilot numbers](https://52-65-209-103.sslip.io/network) · [What's not proven yet](NOT-VERIFIED.md)
 
 Built by **Team Code Hackers** for the *Show Me the Use Case* Fiber hackathon. Everything runs on CKB and Fiber **testnet**.
 
@@ -14,9 +14,9 @@ PerByte pays people for sharing their spare home bandwidth, one Fiber payment fo
 
 ## Demo video
 
-**[Watch the demo](VIDEO_LINK_HERE)**
+**[Watch the demo](https://youtu.be/TF2HQ_bbHcU)**
 
-It follows one sharer and one business from start to finish and shows each Fiber payment as it lands. Any mocked or recorded step is called out on screen.
+It follows one sharer and one business from start to finish and shows each Fiber payment as it lands. What is still mocked is listed on the last card of the video.
 
 ## Try it in two minutes
 
