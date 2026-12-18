@@ -305,4 +305,50 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
       CREATE INDEX localview_showcase_country ON localview_showcase(country, created_at DESC);
     `,
   },
+  {
+    id: 8,
+    name: "buyer wallet: hold-invoice orders, ticks and testnet funding",
+    sql: `
+      CREATE TABLE localview_orders (
+        id          TEXT PRIMARY KEY,
+        visitor     TEXT NOT NULL,
+        url         TEXT NOT NULL,
+        countries   TEXT NOT NULL,
+        max_bytes   INTEGER NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('open','running','completed','expired','failed')),
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        finished_at INTEGER
+      );
+      CREATE INDEX localview_orders_status ON localview_orders(status, created_at);
+      CREATE INDEX localview_orders_visitor ON localview_orders(visitor, created_at);
+
+      CREATE TABLE localview_order_ticks (
+        order_id     TEXT NOT NULL REFERENCES localview_orders(id),
+        country      TEXT NOT NULL,
+        seq          INTEGER NOT NULL,
+        payment_hash TEXT NOT NULL UNIQUE,
+        preimage     TEXT NOT NULL,
+        invoice      TEXT NOT NULL,
+        amount       TEXT NOT NULL,
+        status       TEXT NOT NULL CHECK (status IN ('open','received','settled','refunded')),
+        updated_at   INTEGER NOT NULL,
+        PRIMARY KEY (order_id, country, seq)
+      );
+      CREATE INDEX localview_order_ticks_order ON localview_order_ticks(order_id);
+
+      CREATE TABLE buyer_wallet_funding (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        visitor     TEXT NOT NULL,
+        lock_args   TEXT NOT NULL,
+        amount      TEXT NOT NULL,
+        tx_hash     TEXT,
+        status      TEXT NOT NULL CHECK (status IN ('sent','committed','failed')),
+        error       TEXT,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX buyer_wallet_funding_visitor ON buyer_wallet_funding(visitor, created_at);
+      CREATE INDEX buyer_wallet_funding_created ON buyer_wallet_funding(created_at);
+    `,
+  },
 ];

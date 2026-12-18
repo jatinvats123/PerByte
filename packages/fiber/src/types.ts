@@ -112,6 +112,17 @@ export interface OpenChannelParams {
   max_tlc_number_in_flight?: Hex;
 }
 
+export interface AcceptChannelParams {
+  temporary_channel_id: Hash256;
+  funding_amount: Hex;
+  shutdown_script?: Script;
+  max_tlc_value_in_flight?: Hex;
+  max_tlc_number_in_flight?: Hex;
+  tlc_min_value?: Hex;
+  tlc_fee_proportional_millionths?: Hex;
+  tlc_expiry_delta?: Hex;
+}
+
 export interface ListChannelsParams {
   pubkey?: Pubkey;
   include_closed?: boolean;

@@ -511,6 +511,89 @@ export class Repo {
     return r ? { html: r.html, finalUrl: r.final_url, contentType: r.content_type } : null;
   }
 
+  // ── Buyer wallet: hold-invoice orders & testnet funding ──────────────────────
+  createOrder(o: {
+    id: string; visitor: string; url: string; countries: string[]; maxBytes: number; createdAt: number; expiresAt: number;
+    ticks: { country: string; seq: number; paymentHash: string; preimage: string; invoice: string; amount: string }[];
+  }) {
+    transaction(this.db, () => {
+      this.db.prepare(`INSERT INTO localview_orders (id, visitor, url, countries, max_bytes, status, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, 'open', ?, ?)`)
+        .run(o.id, o.visitor, o.url, JSON.stringify(o.countries), o.maxBytes, o.createdAt, o.expiresAt);
+      const ins = this.db.prepare(`INSERT INTO localview_order_ticks (order_id, country, seq, payment_hash, preimage, invoice, amount, status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)`);
+      for (const t of o.ticks) ins.run(o.id, t.country, t.seq, t.paymentHash, t.preimage, t.invoice, t.amount, o.createdAt);
+    });
+  }
+
+  getOrder(id: string): OrderRow | null {
+    const r = this.db.prepare("SELECT * FROM localview_orders WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id), visitor: String(r.visitor), url: String(r.url),
+      countries: JSON.parse(String(r.countries)) as string[], max_bytes: Number(r.max_bytes),
+      status: String(r.status) as OrderRow["status"], created_at: Number(r.created_at),
+      expires_at: Number(r.expires_at), finished_at: r.finished_at == null ? null : Number(r.finished_at),
+    };
+  }
+
+  orderTicks(orderId: string): OrderTickRow[] {
+    return (this.db.prepare("SELECT * FROM localview_order_ticks WHERE order_id = ? ORDER BY country, seq").all(orderId) as Record<string, unknown>[])
+      .map((r) => ({
+        order_id: String(r.order_id), country: String(r.country), seq: Number(r.seq),
+        payment_hash: String(r.payment_hash), preimage: String(r.preimage), invoice: String(r.invoice),
+        amount: String(r.amount), status: String(r.status) as OrderTickRow["status"], updated_at: Number(r.updated_at),
+      }));
+  }
+
+  /** Atomically claims an open order for execution or expiry; returns true if this caller won the transition. */
+  claimOrder(id: string, nextStatus: "running" | "expired"): boolean {
+    return this.db.prepare("UPDATE localview_orders SET status = ? WHERE id = ? AND status = 'open'").run(nextStatus, id).changes > 0;
+  }
+
+  reopenOrder(id: string) {
+    this.db.prepare("UPDATE localview_orders SET status = 'open' WHERE id = ? AND status = 'running'").run(id);
+  }
+
+  finishOrder(id: string, status: "completed" | "failed" | "expired", now = Date.now()) {
+    this.db.prepare("UPDATE localview_orders SET status = ?, finished_at = ? WHERE id = ?").run(status, now, id);
+  }
+
+  setOrderTickStatus(paymentHash: string, status: OrderTickRow["status"], now = Date.now()) {
+    this.db.prepare("UPDATE localview_order_ticks SET status = ?, updated_at = ? WHERE payment_hash = ?").run(status, now, paymentHash);
+  }
+
+  staleOpenOrders(olderThanMs: number): OrderRow[] {
+    return (this.db.prepare("SELECT * FROM localview_orders WHERE status = 'open' AND created_at <= ? ORDER BY created_at").all(olderThanMs) as Record<string, unknown>[])
+      .map((r) => ({
+        id: String(r.id), visitor: String(r.visitor), url: String(r.url),
+        countries: JSON.parse(String(r.countries)) as string[], max_bytes: Number(r.max_bytes),
+        status: String(r.status) as OrderRow["status"], created_at: Number(r.created_at),
+        expires_at: Number(r.expires_at), finished_at: r.finished_at == null ? null : Number(r.finished_at),
+      }));
+  }
+
+  ordersCountSince(visitor: string, since: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM localview_orders WHERE visitor = ? AND created_at >= ?").get(visitor, since) as { n: number }).n);
+  }
+
+  walletFundingsForVisitor(visitor: string, since: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM buyer_wallet_funding WHERE visitor = ? AND status != 'failed' AND created_at >= ?").get(visitor, since) as { n: number }).n);
+  }
+
+  walletFundingsSince(since: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM buyer_wallet_funding WHERE status != 'failed' AND created_at >= ?").get(since) as { n: number }).n);
+  }
+
+  recordWalletFunding(f: { visitor: string; lockArgs: string; amount: bigint; txHash: string | null; status: "sent" | "committed" | "failed"; error?: string }, now = Date.now()): number {
+    return Number(this.db.prepare("INSERT INTO buyer_wallet_funding (visitor, lock_args, amount, tx_hash, status, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(f.visitor, f.lockArgs, f.amount.toString(), f.txHash, f.status, f.error ?? null, now).lastInsertRowid);
+  }
+
+  updateWalletFunding(id: number, status: "committed" | "failed", error: string | null = null) {
+    this.db.prepare("UPDATE buyer_wallet_funding SET status = ?, error = ? WHERE id = ?").run(status, error, id);
+  }
+
   // ── Receipts, rulebooks, anchors (public ledger) ─────────────────────────────
   setPreimage(paymentHash: string, preimage: string) {
     this.db.prepare("UPDATE payouts SET preimage = ? WHERE payment_hash = ?").run(preimage, paymentHash);
@@ -659,4 +742,28 @@ export interface ShowcaseSummaryRow {
   receipts: string;
   content_type: string;
   has_html: boolean;
+}
+
+export interface OrderRow {
+  id: string;
+  visitor: string;
+  url: string;
+  countries: string[];
+  max_bytes: number;
+  status: "open" | "running" | "completed" | "expired" | "failed";
+  created_at: number;
+  expires_at: number;
+  finished_at: number | null;
+}
+
+export interface OrderTickRow {
+  order_id: string;
+  country: string;
+  seq: number;
+  payment_hash: string;
+  preimage: string;
+  invoice: string;
+  amount: string;
+  status: "open" | "received" | "settled" | "refunded";
+  updated_at: number;
 }

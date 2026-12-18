@@ -1,8 +1,8 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
-import { Category, validatePattern } from "@perbyte/protocol";
-import { FiberClient, hexToBigInt, hexToNumber } from "@perbyte/fiber";
+import { Category, LockScript, validatePattern } from "@perbyte/protocol";
+import { FiberClient, hexToBigInt, hexToNumber, type Hash256 } from "@perbyte/fiber";
 import type { Repo } from "../repo.ts";
 import type { TunnelServer } from "../tunnel/server.ts";
 import type { GatewayConfig } from "../config.ts";
@@ -15,6 +15,7 @@ import type { Paymaster } from "../paymaster.ts";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import crypto from "node:crypto";
 import { LocalViewError, type LocalView } from "../localview.ts";
+import { OrderError, type OrderDesk } from "../orders.ts";
 import { maskIp, networkName } from "../exit.ts";
 import { decodeRulebook, utcDay, utcDayStart } from "@perbyte/protocol";
 import type { ReceiptBook } from "../receipts.ts";
@@ -37,6 +38,8 @@ export interface ApiDeps {
   topups: TopupDesk;
   paymaster: Paymaster;
   localview?: LocalView;
+  orders?: OrderDesk;
+  hubPubkey?: () => Promise<string | null>;
   receipts?: ReceiptBook;
   reliability?: Reliability;
   log: Logger;
@@ -70,6 +73,15 @@ const LocalViewFetch = z.object({
   url: z.string().trim().max(2048),
   country,
 });
+const LocalViewOrder = z.object({
+  url: z.string().trim().max(2048),
+  countries: z.array(country).min(1).max(2),
+});
+const WalletFund = z.object({ lock: LockScript });
+const WalletAccept = z.object({
+  temporaryChannelId: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+  fundingAmount: z.string().regex(/^0x[0-9a-fA-F]+$/).optional(),
+});
 
 const BuyerSignup = z.object({
   company: z.string().trim().min(2).max(120),
@@ -99,7 +111,7 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<{ ok: true; da
   return { ok: true, data: r.data };
 }
 
-export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, receipts, reliability, log }: ApiDeps) {
+export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, orders, hubPubkey, receipts, reliability, log }: ApiDeps) {
   // Sandbox visitors are told apart by a salted hash of their address (never stored in clear).
   const visitorSalt = crypto.randomBytes(16).toString("hex");
   const visitorOf = (c: Context): string => {
@@ -130,7 +142,7 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
   });
 
   // ── Public network stats (landing page) ──────────────────────────────────
-  app.get("/api/network", (c) => {
+  app.get("/api/network", async (c) => {
     const sessions = tunnels.list();
     const byCountry: Record<string, number> = {};
     for (const s of sessions) byCountry[s.country] = (byCountry[s.country] ?? 0) + 1;
@@ -149,6 +161,13 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
       hub: config.hub.publicAddr,
       /** Where a browser sharer's in-extension Fiber node connects (wss). */
       hubWss: config.hub.wssAddr,
+      /** Hub Fiber pubkey (used for trampoline routing and channel opening from browser wallets). */
+      hubPubkey: hubPubkey ? await hubPubkey() : null,
+      buyerWallet: {
+        enabled: !!orders,
+        fundCkb: config.buyerWallet.fundCkb,
+        channelCkb: config.buyerWallet.channelCkb,
+      },
       sharers: sessions.map((s) => ({
         country: s.country,
         declaredCountry: s.declaredCountry,
@@ -271,7 +290,16 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
   // ── LocalView ────────────────────────────────────────────────────────────
   app.get("/api/localview/countries", (c) => {
     if (!localview) return c.json({ error: "not_enabled" }, 404);
-    return c.json({ countries: localview.countries(), pricePerMiB: config.pricing.buyerPricePerMiB.toString(), maxBytes: config.localview.maxBytes });
+    return c.json({
+      countries: localview.countries(),
+      pricePerMiB: config.pricing.buyerPricePerMiB.toString(),
+      maxBytes: config.localview.maxBytes,
+      buyerWallet: {
+        enabled: !!orders,
+        fundCkb: config.buyerWallet.fundCkb,
+        channelCkb: config.buyerWallet.channelCkb,
+      },
+    });
   });
   app.get("/api/localview/recent", (c) => {
     if (!localview) return c.json({ error: "not_enabled" }, 404);
@@ -294,6 +322,52 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
       return c.json(r);
     } catch (err) {
       if (err instanceof LocalViewError) return c.json({ error: err.code, message: err.message }, err.status);
+      throw err;
+    }
+  });
+  app.post("/api/localview/order", async (c) => {
+    if (!orders) return c.json({ error: "not_enabled" }, 404);
+    const b = await body(c, LocalViewOrder);
+    if (!b.ok) return b.res;
+    try {
+      const order = await orders.create({ url: b.data.url, countries: b.data.countries, visitor: visitorOf(c) });
+      return c.json(order, 201);
+    } catch (err) {
+      if (err instanceof OrderError) return c.json({ error: err.code, message: err.message }, err.status);
+      throw err;
+    }
+  });
+  app.post("/api/localview/order/:id/run", async (c) => {
+    if (!orders) return c.json({ error: "not_enabled" }, 404);
+    try {
+      const res = await orders.run(c.req.param("id"), visitorOf(c));
+      return c.json(res);
+    } catch (err) {
+      if (err instanceof OrderError) return c.json({ error: err.code, message: err.message }, err.status);
+      throw err;
+    }
+  });
+  app.post("/api/wallet/fund", async (c) => {
+    if (!orders) return c.json({ error: "not_enabled" }, 404);
+    const b = await body(c, WalletFund);
+    if (!b.ok) return b.res;
+    try {
+      const res = await orders.fundWallet(b.data.lock, visitorOf(c));
+      return c.json(res, 201);
+    } catch (err) {
+      if (err instanceof OrderError) return c.json({ error: err.code, message: err.message }, err.status);
+      throw err;
+    }
+  });
+  app.post("/api/wallet/accept", async (c) => {
+    if (!orders) return c.json({ error: "not_enabled" }, 404);
+    const b = await body(c, WalletAccept);
+    if (!b.ok) return b.res;
+    try {
+      const res = await orders.acceptInboundChannel(b.data.temporaryChannelId as Hash256, b.data.fundingAmount);
+      return c.json(res);
+    } catch (err) {
+      if (err instanceof OrderError) return c.json({ error: err.code, message: err.message }, err.status);
       throw err;
     }
   });

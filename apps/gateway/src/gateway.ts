@@ -23,8 +23,9 @@ import { loadOperatorWallet } from "./sponsor.ts";
 import { chainRulebookFinder, makeClient, type AnchorWriter, type RulebookFinder } from "./chain.ts";
 import { RulebookDesk } from "./rulebooks.ts";
 import { ReceiptBook } from "./receipts.ts";
+import { OrderDesk, type AcceptCapableHub } from "./orders.ts";
 
-export type GatewayNode = Pick<FiberClient, "nodeInfo" | "listChannels" | "parseInvoice" | "sendPayment" | "getPayment" | "newInvoice" | "getInvoice">;
+export type GatewayNode = Pick<FiberClient, "nodeInfo" | "listChannels" | "parseInvoice" | "sendPayment" | "getPayment" | "newInvoice" | "getInvoice" | "settleInvoice" | "cancelInvoice">;
 
 export interface Gateway {
   config: GatewayConfig;
@@ -35,6 +36,7 @@ export interface Gateway {
   meter: BuyerMeter;
   topups: TopupDesk;
   localview: LocalView;
+  orders: OrderDesk | null;
   liquidity: LiquidityDesk | null;
   rulebooks: RulebookDesk | null;
   receipts: ReceiptBook;
@@ -59,7 +61,7 @@ function listen(server: http.Server, port: number, host: string): Promise<number
 export interface GatewayExtras {
   paymaster?: PaymasterOptions;
   /** The hub's Fiber node, for opening channels to browser sharers. */
-  hub?: HubNode;
+  hub?: AcceptCapableHub;
   sponsor?: Sponsor | null;
   exitLookup?: typeof fetch;
   /** Where rulebook cells are read; null turns rulebooks off. Default: CKB testnet when enabled in config. */
@@ -70,6 +72,8 @@ export interface GatewayExtras {
   backfillEveryMs?: number;
   liquidity?: Partial<typeof DEFAULT_LIQUIDITY>;
   localviewSettleMs?: number;
+  orderSweepIntervalMs?: number;
+  orderInvoiceExpiryS?: number;
 }
 
 export async function startGateway(config: GatewayConfig, node: GatewayNode, log: Logger, opts: GatewayExtras = {}): Promise<Gateway> {
@@ -132,10 +136,38 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
     settleWaitMs: opts.localviewSettleMs ?? 3_000,
   });
 
+  // Non-custodial buyer wallet + per-MiB hold-invoice orders (gated behind PERBYTE_BUYER_WALLET).
+  const orders = config.buyerWallet.enabled
+    ? new OrderDesk(node, repo, tunnels, localview, log.child({ mod: "orders" }), {
+      buyerPricePerMiB: config.pricing.buyerPricePerMiB,
+      maxBytes: config.localview.maxBytes,
+      currency: config.fiber.currency,
+      ordersPerHour: config.buyerWallet.ordersPerHour,
+      sweepAfterMs: config.buyerWallet.sweepAfterMs,
+      invoiceExpiryS: opts.orderInvoiceExpiryS,
+      sweepIntervalMs: opts.orderSweepIntervalMs,
+      fundShannons: config.buyerWallet.fundShannons,
+      fundDailyCap: config.buyerWallet.dailyCap,
+    }, opts.hub ?? null, sponsor)
+    : null;
+  orders?.start();
+
+  let cachedHubPubkey: string | null = null;
+  const hubPubkey = async (): Promise<string | null> => {
+    if (cachedHubPubkey) return cachedHubPubkey;
+    if (!opts.hub) return null;
+    try {
+      cachedHubPubkey = (await opts.hub.nodeInfo()).pubkey;
+      return cachedHubPubkey;
+    } catch {
+      return null;
+    }
+  };
+
   // Route buyers to the sharers that stay up, finish streams and get paid (see reliability.ts).
   const reliability = new Reliability(repo);
   tunnels.scoreOf = (pubkey) => reliability.score(pubkey);
-  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, receipts, reliability, log: log.child({ mod: "api" }) });
+  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, orders: orders ?? undefined, hubPubkey, receipts, reliability, log: log.child({ mod: "api" }) });
   const apiServer = createAdaptorServer({ fetch: api.fetch }) as http.Server;
   tunnels.attach(apiServer, "/tunnel");
 
@@ -155,8 +187,9 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
   const proxyPort = await listen(proxyServer, config.proxy.port, config.proxy.host);
 
   return {
-    config, db, repo, tunnels, paymaster, meter, topups, localview, liquidity, rulebooks, receipts, reliability, apiServer, proxyServer, apiPort, proxyPort,
+    config, db, repo, tunnels, paymaster, meter, topups, localview, orders, liquidity, rulebooks, receipts, reliability, apiServer, proxyServer, apiPort, proxyPort,
     async close() {
+      orders?.stop();
       receipts.stop();
       // Settle in-flight payments while sessions are still up (to deliver the paid hint), then disconnect.
       await paymaster.close();

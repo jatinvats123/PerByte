@@ -84,7 +84,7 @@ export interface LocalViewResult {
   exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
   sharer: string;
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
-  billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
+  billing: { mode: "sandbox" | "buyer" | "wallet"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
   payments: { paymentHash: string; preimage: string | null; amount: string; fee: string | null; latencyMs: number | null }[];
   /** False when every sharer dropped before the end (the body is what arrived). */
   complete: boolean;
@@ -235,23 +235,30 @@ export class LocalView {
     return [...out.values()].map((c) => ({ ...c, networks: [...c.networks] })).sort((a, b) => b.sharers - a.sharers);
   }
 
-  async fetch(req: { url: string; country: string; buyer: BuyerRow | null; visitor: string }): Promise<LocalViewResult> {
+  isSandboxHost(host: string): boolean {
+    return this.opts.sandboxHosts.some((p) => matchesPattern(host, p));
+  }
+
+  async fetch(req: { url: string; country: string; buyer: BuyerRow | null; visitor: string; mode?: "sandbox" | "wallet" }): Promise<LocalViewResult> {
     const checked = checkFetchUrl(req.url);
     if (!checked.ok) throw new LocalViewError("bad_url", checked.reason);
     const country = req.country.toUpperCase();
-    const sandbox = req.buyer === null;
+    const walletMode = req.buyer === null && req.mode === "wallet";
+    const sandbox = req.buyer === null && !walletMode;
     let category: Category = "market_research";
 
-    if (sandbox) {
-      if (!this.opts.sandboxHosts.some((p) => matchesPattern(checked.host, p))) {
-        throw new LocalViewError("host_not_in_sandbox", `The free sandbox fetches a fixed list of public sites. ${checked.host} needs a verified buyer account.`, 403);
+    if (req.buyer === null) {
+      if (!this.isSandboxHost(checked.host)) {
+        throw new LocalViewError("host_not_in_sandbox", `Anonymous LocalView fetches a fixed list of public sites. ${checked.host} needs a verified buyer account.`, 403);
       }
-      const used = this.repo.localViewUsage(req.visitor, Date.now() - 86_400_000);
-      if (used.fetches >= this.opts.sandboxFetchesPerDay || used.bytes >= this.opts.sandboxBytesPerDay) {
-        throw new LocalViewError("sandbox_limit", "Free sandbox limit reached for today. Sign up as a buyer for unlimited fetches.", 429);
+      if (sandbox) {
+        const used = this.repo.localViewUsage(req.visitor, Date.now() - 86_400_000);
+        if (used.fetches >= this.opts.sandboxFetchesPerDay || used.bytes >= this.opts.sandboxBytesPerDay) {
+          throw new LocalViewError("sandbox_limit", "Free sandbox limit reached for today. Sign up as a buyer for unlimited fetches.", 429);
+        }
       }
     } else {
-      const buyer = req.buyer!;
+      const buyer = req.buyer;
       category = buyer.category as Category;
       const decision = checkDestination(checked.host, 443, { patterns: this.repo.allowlist(buyer.id), ports: [443] });
       if (!decision.allowed) throw new LocalViewError("not_allowlisted", decision.reason ?? "not on this buyer's allowlist", 403);
@@ -322,7 +329,7 @@ export class LocalView {
         validator = encoding !== "identity" ? null : etag && !etag.startsWith("W/") ? etag : head.headers["last-modified"] ?? null;
       }
       const streamRow = this.repo.openStream({ sessionId: candidate.id, buyerId, host: checked.host, port: 443, category, sharerPubkey: candidate.pubkey, rulebook: candidate.rulebook?.outPoint ?? null });
-      if (!sandbox) this.meter.track(buyerId, stream, streamRow);
+      if (req.buyer !== null) this.meter.track(buyerId, stream, streamRow);
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => { stream.closeReason = "LocalView timeout"; stream.destroy(); }, Math.max(1_000, deadlineAt - Date.now()));
         stream.on("data", (b: Buffer) => { chunks.push(b); size += b.length; leg.bytes += b.length; });
@@ -441,7 +448,7 @@ export class LocalView {
       exit,
       sharer: sharerShort,
       facts,
-      billing: { mode: sandbox ? "sandbox" : "buyer", costShannons: cost.toString(), sharerEarnedShannons: earned.toString(), pricePerMiB: this.opts.buyerPricePerMiB.toString() },
+      billing: { mode: walletMode ? "wallet" : sandbox ? "sandbox" : "buyer", costShannons: cost.toString(), sharerEarnedShannons: earned.toString(), pricePerMiB: this.opts.buyerPricePerMiB.toString() },
       payments: receipts.map((p) => ({ paymentHash: p.paymentHash, preimage: p.preimage, amount: p.amount, fee: p.fee, latencyMs: p.latencyMs })),
       complete,
       legs,

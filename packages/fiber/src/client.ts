@@ -1,5 +1,6 @@
 import { FiberRpcError, FiberTransportError } from "./errors.ts";
 import type {
+  AcceptChannelParams,
   Channel,
   ConnectPeerParams,
   GetInvoiceResult,
@@ -98,6 +99,10 @@ export class FiberClient {
   // ── Channels ───────────────────────────────────────────────────────────────
   openChannel(params: OpenChannelParams): Promise<{ temporary_channel_id: Hash256 }> {
     return this.call("open_channel", params);
+  }
+
+  acceptChannel(params: AcceptChannelParams): Promise<{ channel_id: Hash256 }> {
+    return this.call("accept_channel", params);
   }
 
   async listChannels(params: ListChannelsParams = {}): Promise<Channel[]> {
