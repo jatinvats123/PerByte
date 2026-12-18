@@ -4,8 +4,8 @@ import { Link } from "react-router";
 import { Page } from "../components/Layout.tsx";
 import { Badge, Button, Empty, Field, Input, Panel, PanelHeader, Select, Skeleton, Stat, Textarea, cx } from "../components/ui.tsx";
 import { EXTENSION_ZIP, exportUrl, gateway, type FeedbackInput, type HypothesisStatus, type PilotReport } from "../lib/api.ts";
-import { useAsync } from "../lib/hooks.ts";
-import { ckb, countryName } from "../lib/format.ts";
+import { useAsync, useNow } from "../lib/hooks.ts";
+import { ago, ckb, countryName } from "../lib/format.ts";
 
 const STATUS: Record<HypothesisStatus, { tone: "accent" | "danger" | "neutral"; label: string; icon: React.ReactNode }> = {
   pass: { tone: "accent", label: "Pass", icon: <CheckCircle size={14} weight="fill" /> },
@@ -132,6 +132,8 @@ function FeedbackForm() {
 
 export function Network() {
   const pilot = useAsync(() => gateway.pilot(), [], 15_000);
+  const net = useAsync(() => gateway.network(), [], 15_000);
+  const now = useNow(30_000);
   const d = pilot.data;
   useEffect(() => { document.title = "Network | PerByte Share"; }, []);
   const passed = useMemo(() => d?.hypotheses.filter((h) => h.status === "pass").length ?? 0, [d]);
@@ -142,7 +144,14 @@ export function Network() {
       description={<>Real home connections sharing bandwidth for Fiber micropayments. Four hypotheses were set before the pilot started; each one is judged here from the gateway's own records, every 15 seconds. Automated test runs are left out.</>}
     >
       <div className="grid gap-px overflow-hidden rounded-[var(--radius-panel)] border border-line bg-line sm:grid-cols-2 lg:grid-cols-5">
-        <Stat label="Sharers online" value={d ? String(d.network.online) : "…"} sub={d ? `${plural(Object.keys(d.network.onlineByCountry).length, "country", "countries")} right now` : undefined} className="bg-surface p-5" />
+        <Stat
+          label="Sharers online"
+          value={d ? String(d.network.online) : "…"}
+          sub={d ? (d.network.online > 0
+            ? `${plural(Object.keys(d.network.onlineByCountry).length, "country", "countries")} right now`
+            : net.data?.lastSeenAt ? `Last sharer seen ${ago(net.data.lastSeenAt, now)}` : "No one is sharing at this moment") : undefined}
+          className="bg-surface p-5"
+        />
         <Stat label="Sharers so far" value={d ? String(d.network.sharersEver) : "…"} sub={d ? `${plural(d.network.countriesEver, "country", "countries")} · ${plural(d.network.networksEver, "network")}${d.network.team ? ` · ${d.network.team} ours` : ""}` : undefined} className="bg-surface p-5" />
         <Stat label="Fiber payments, 7 days" value={d ? d.network.paymentsWeek.toLocaleString() : "…"} sub={d ? `${ckb(d.network.paidWeekShannons)} CKB for ${d.network.mibWeek.toLocaleString()} MiB` : undefined} className="bg-surface p-5" />
         <Stat label="Median payment" value={d ? (d.network.p50Ms24h === null ? "–" : `${d.network.p50Ms24h} ms`) : "…"} sub="settle time, last 24 h" className="bg-surface p-5" />

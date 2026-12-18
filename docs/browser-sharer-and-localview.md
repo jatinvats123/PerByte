@@ -20,6 +20,7 @@ LocalView page ──POST /api/localview/fetch──► gateway ──"fetch" jo
 - A paid buyer (API key) is billed per byte by `BuyerMeter`, limited to its approved allowlist. Visitors with no key use the **sandbox**: a fixed list of public sites (`DEFAULT_SANDBOX_HOSTS`), capped per visitor per day (`PERBYTE_SANDBOX_*`), paid for by the operator.
 - **Verified exit** (`exit.ts`): when a sharer connects, the gateway looks up its public IP (ipinfo-compatible, `PERBYTE_GEOIP_URL`). It then routes by the *exit* country, not the declared one. The API shows the country and network, and a masked IP.
 - **Preview**: the page is served from `/api/localview/view/:id` with its own CSP (`sandbox`, `default-src 'none'`, https images and styles only). It sits in a `sandbox=""` iframe. Scripts never run. Images load from the viewer's browser.
+- **Recorded fetches (`localview_showcase`)**: when no home sharer is online, `/localview` shows the latest recorded fetches per country (up to 3 kept per country in SQLite, HTML capped at 1 MiB, served via `/api/localview/recent` and `/api/localview/view/:id` with the same preview CSP), clearly labelled as recorded with how long ago they ran and Fiber payment receipts (`paymentHash` + `preimage`) verifiable in the browser. **Privacy rule:** only complete (`outcome = "ok"`) free-sandbox fetches to hosts in `DEFAULT_SANDBOX_HOSTS` are saved; buyer-key fetches, private URLs, unmasked exit IPs and buyer identities are never stored or published.
 
 ## How a browser sharer gets paid with no setup (`liquidity.ts`)
 
