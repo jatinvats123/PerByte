@@ -22,7 +22,10 @@ function step(name: string, state: "done" | "busy" | "fail" | "todo", text: stri
   li.querySelector("small")!.innerHTML = text;
 }
 
+let last: Status | null = null;
+
 function render(s: Status) {
+  last = s;
   current = s;
   const pill = $("pill");
   const liq = s.liquidity.state;
@@ -125,10 +128,24 @@ $<HTMLFormElement>("advanced").addEventListener("submit", (e) => {
 $("cashout").addEventListener("click", async () => {
   const to = $<HTMLInputElement>("cashout-to").value.trim();
   const msg = $("cashout-msg");
-  if (!/^ck[bt]1/.test(to)) { msg.textContent = "Enter a CKB address (ckt1… on testnet)."; return; }
-  msg.textContent = "Closing the channel…";
+  // This build runs on CKB testnet: a mainnet (ckb1…) address can't receive testnet funds.
+  if (!/^ckt1[0-9a-z]{20,}$/.test(to)) { msg.textContent = "Enter a CKB testnet address (starts with ckt1…)."; return; }
+  const ch = last?.channel;
+  if (!ch || ch.state !== "ChannelReady") { msg.textContent = "There is no open payment channel to cash out."; return; }
+  const ckb = (Number(BigInt(ch.localShannons)) / 1e8).toFixed(4);
+  if (!confirm(`Send ${ckb} CKB from your payment channel to ${to.slice(0, 12)}…${to.slice(-6)}?\n\nSharing is switched off first, and the channel is closed. Switch sharing back on later to get a new channel.`)) return;
+  msg.textContent = "Switching sharing off and closing the channel…";
+  await save({ enabled: false });
   const r = await send<{ ok?: boolean; error?: string; channels?: string[] }>({ type: "cashout", address: to });
-  msg.textContent = r.error ? `Failed: ${r.error}` : `Closing ${r.channels?.length ?? 0} channel(s). Funds arrive at your address once the close transaction confirms.`;
+  if (r.error) { msg.textContent = `Failed: ${r.error}`; return; }
+  msg.textContent = "";
+  msg.append(`Closing ${r.channels?.length ?? 0} channel(s). ${ckb} CKB arrives once the close transaction confirms (usually a minute or two). `);
+  const a = document.createElement("a");
+  a.href = `https://testnet.explorer.nervos.org/address/${to}`;
+  a.target = "_blank";
+  a.rel = "noreferrer";
+  a.textContent = "Watch your address";
+  msg.append(a);
 });
 
 chrome.runtime.onMessage.addListener((m: { target?: string; type?: string; status?: Status }) => {

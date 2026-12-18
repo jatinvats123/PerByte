@@ -1,7 +1,7 @@
 // Live failover on Fiber testnet with two real browser sharers in the same country:
 //   1. both extensions start their in-browser Fiber nodes and get channels from the hub;
 //   2. a LocalView download starts; whichever browser carries it is shut down midway;
-//   3. the gateway finishes the download through the other browser, and both are paid over Fiber.
+//   3. the gateway finishes the download through the other browser, and every sharer that relayed a full MiB is paid over Fiber.
 //
 //   LIVE_GATEWAY=https://<domain> npx tsx apps/sharer-extension/e2e/failover.ts
 // Profiles: data/live-profile (the existing test sharer) and data/live-profile-2 (a second one;
@@ -117,7 +117,10 @@ try {
   const paid = Object.fromEntries(sharers.map((s) => [s.name, rec.receipts.filter((x) => x.sharer.replace(/^0x/, "") === s.pubkey && x.settledAt >= t).length]));
   log("payments during the run", JSON.stringify(paid));
   results.paymentsDuringRun = paid;
-  ok = r.status === 200 && j.complete === true && (j.legs?.length ?? 0) >= 2 && Object.values(paid).every((n) => n > 0);
+  // Every sharer that relayed a full MiB is owed at least one tick. A sharer killed before its first
+  // MiB is owed nothing (the gateway pays per whole MiB, and prepaid ticks are counted separately).
+  const owed = sharers.filter((s) => (j.legs ?? []).some((l: any) => s.pubkey.startsWith(String(l.sharer).split("…")[0]) && l.bytes >= 1024 * 1024));
+  ok = r.status === 200 && j.complete === true && (j.legs?.length ?? 0) >= 2 && owed.every((s) => (paid[s.name] ?? 0) > 0);
 } catch (err) {
   results.error = (err as Error).message;
   log("FAILED", (err as Error).message);
