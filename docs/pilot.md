@@ -90,6 +90,50 @@ The extension popup links to `/network` and to the feedback form.
 - **Fix:** the paymaster tries the hop hint first. When the node refuses it with "no path found", it pays that sharer through the hub as a trampoline from then on. The hub routes the last hop over its own channel, and fnn does not record failures beyond a trampoline against the payer's route. Covered by `e2e.test.ts` ("paid through the hub as a trampoline").
 - **After deploying:** browser B carried a 3.3 MB page and was paid 7 ticks through the hub. In the next failover run, B was shut down mid-download and A finished the page and was paid 4 times.
 
+## Rerun after the paymaster changes (18 Dec 2026, 14:25 UTC)
+
+These runs came after the gateway restart at 12:33 UTC that put the one-tick-at-a-time paymaster live.
+
+**Failover, rerun:** `LIVE_GATEWAY=https://52-65-209-103.sslip.io LIVE_KILL_AT=1 npx tsx apps/sharer-extension/e2e/failover.ts` **exited 0**.
+- Both browsers reconnected to their existing hub channels in 3 s.
+- Browser B started the 3.3 MB page and was shut down after 22 KB.
+- Browser A fetched the whole page (3,307,275 bytes, `complete: true`) in 5.3 s and was paid 6 times.
+- B relayed less than a MiB, so it was owed nothing. The page was gzip-encoded, so A started over instead of resuming.
+
+**The hub force-closes a channel when a browser goes away mid-update.** About 30 s after B was shut down, the hub closed B's channel on its own ([`0xde732ba6…ef80`](https://testnet.explorer.nervos.org/transaction/0xde732ba6f26904b96980e058802dd3c1f5317027377c303272168acd2a9eef80)). A few minutes later it did the same to A ([`0xca8298f7…3e3b`](https://testnet.explorer.nervos.org/transaction/0xca8298f77b753ec124621ff1e76ab60f84bd164425f0118041ec9f76a3733e3b)), whose browser was closed 4 s after it reconnected. The team's desktop sharer lost its channel the same way on 17 Dec ([`0xb5de769f…ca54`](https://testnet.explorer.nervos.org/transaction/0xb5de769f239e71d1c1cf3172744f3494f56f4631caaee60810cf9c0d0059ca54)).
+- **Cause, from the fnn v0.10.1 source:**
+  - When a node sends a channel message that needs an answer (a commitment round, or the reestablish after a reconnect), it starts a timer.
+  - If the peer hasn't answered within 30 s (`PEER_CHANNEL_RESPONSE_TIMEOUT`), the next `CheckActiveChannel` closes the channel by force (`fiber/channel.rs`, "inactive for a time, shutting down it forcefully").
+  - For V2 channels the timer keeps running while the peer is offline, so a browser that closes mid-round loses its channel. One that stays away long enough to miss a round loses it too.
+- **Effect:**
+  - The sharer's balance is not lost: the closing transaction pays it out after the on-chain delay.
+  - The sharer needs a new channel, opened from the hub's funds, before it can be paid again.
+  - Payments to it fail with "no path found" until then. This is why every payout to the team's desktop sharer has failed since 17 Dec, and why the counted sample for H1 has not grown since.
+- **Not fixed yet.** The hub has no setting for this timeout. Possible mitigations:
+  - The extension switches sharing off and waits for in-flight payments to settle before the browser goes away.
+  - The liquidity manager reopens a channel automatically when the hub closes one.
+
+**Withdraw, not yet shown.** The run used `apps/sharer-extension/e2e/withdraw.ts` on browser A (`data/live-profile`), sending to A's own testnet address.
+- The popup's Withdraw button switched sharing off and asked A's node to close cooperatively (0.58 CKB in the channel).
+- The hub refused ("Invalid V2 shutdown state"): it had already force-closed that channel, above. No cooperative close transaction exists.
+- A new channel for A did not open. A has 0 free CKB on chain, because its sponsored deposit is locked in the force-closed channel until it settles (about one epoch, around 4 h), and the gateway sponsors each node only once.
+- **Two gateway bugs found on the way, fixed and deployed later on 18 Dec (not yet hit on the live network):**
+  - The hub could be asked to open a channel before the browser's node finished its handshake ("feature not found, waiting for peer to send Init message"). The gateway now retries.
+  - A browser that reconnected while its channel was opening never got channel setup for its new session. It now waits for the earlier attempt and then checks again.
+  - Both are covered in `apps/gateway/test/localview.test.ts`.
+
+**H1 before and after one tick at a time.** Payout latency from the gateway's `payouts` table. The change went live at 12:33 UTC; the numbers below were read at 14:40 UTC.
+
+| Sharers | Before (to 12:33 UTC) | After (12:33–14:40 UTC) |
+|---|---|---|
+| Counted (team desktop agent) | 396 payouts · p50 614 ms · p95 3,275 ms · 86.9% under 1 s | **none settled**: 18 failed, "no path found" (its channel was force-closed, above) |
+| Test browsers (excluded from H1) | 69 payouts · p50 1,562 ms · p95 2,695 ms · 5.8% under 1 s | 11 payouts · p50 1,149 ms · p95 1,735 ms · 9.1% under 1 s |
+
+- `/api/network/pilot` still reports the "before" figures, because the counted sharer has had no successful payout since.
+- The test-browser rows hint that the change cuts the slow tail (p95 2.7 s → 1.7 s). That is 11 payouts from excluded sharers, so it is not a verdict.
+- Most of the remaining time is the trip between Sydney and India, which this change can't remove.
+- A real "after" needs the desktop sharer back on a channel, or outside sharers.
+
 ## Tests
 
 `apps/gateway/test/pilot.test.ts` covers four cases:

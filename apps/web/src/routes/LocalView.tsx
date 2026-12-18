@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { ArrowsLeftRight, Browser, CheckCircle, Clock, DownloadSimple, Globe, Lightning, MagnifyingGlass, ShieldCheck, Timer, Wallet, Warning, XCircle } from "@phosphor-icons/react";
 import { preimageMatches } from "@perbyte/protocol/receipts";
 import { Page } from "../components/Layout.tsx";
-import { Badge, Button, Empty, Field, Input, Notice, Panel, PanelHeader, Skeleton, cx } from "../components/ui.tsx";
+import { Badge, Button, Empty, Field, Input, Notice, Panel, PanelHeader, Skeleton, buttonClass, cx } from "../components/ui.tsx";
 import {
   ApiError,
   EXTENSION_ZIP,
@@ -274,7 +274,7 @@ export function LocalView() {
                 <div className="flex flex-wrap gap-2">
                   {EXAMPLES.map((ex) => (
                     <button key={ex.url} type="button" onClick={() => setUrl(ex.url)}
-                      className={cx("rounded-full border px-3 py-1 text-xs transition-colors", url === ex.url ? "border-accent bg-accent-soft text-accent" : "border-line text-ink-2 hover:text-ink")}>
+                      className={cx("rounded-[var(--radius-control)] border px-3 py-1 text-xs transition-colors", url === ex.url ? "border-accent bg-accent-soft text-accent" : "border-line text-ink-2 hover:text-ink")}>
                       {ex.label}
                     </button>
                   ))}
@@ -398,10 +398,10 @@ function BecomeSharerCard() {
           Within a few minutes your own country appears in LocalView, so you can fetch a page through your own connection and watch your extension get paid per MiB.
         </p>
         <div className="flex flex-wrap gap-3">
-          <a href={EXTENSION_ZIP} download className="inline-flex h-10 items-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover">
+          <a href={EXTENSION_ZIP} download className={buttonClass("primary")}>
             <DownloadSimple size={16} weight="bold" aria-hidden /> Download extension (.zip)
           </a>
-          <Link to="/share" className="inline-flex h-10 items-center rounded-[var(--radius-control)] border border-line-strong px-4 text-sm font-medium text-ink hover:border-ink-3">
+          <Link to="/share" className={buttonClass("secondary")}>
             Desktop agent instead
           </Link>
         </div>
@@ -482,7 +482,7 @@ function RecordedCard({ fetches, now, offline }: { fetches: LocalViewShowcase[];
               type="button"
               onClick={() => { setSelectedId(item.id); setRaw(false); }}
               className={cx(
-                "rounded-full border px-2.5 py-0.5 transition-colors",
+                "rounded-[var(--radius-control)] border px-2.5 py-0.5 transition-colors",
                 item.id === f.id ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-ink-2 hover:text-ink",
               )}
             >
@@ -664,7 +664,7 @@ function BuyerWalletCard({
           <div>
             <span className="block text-[11px] text-ink-3">On-chain (testnet)</span>
             <span className="font-mono text-sm text-ink-2">
-              {snap.onchainShannons !== null ? `${ckb(snap.onchainShannons)} CKB` : "—"}
+              {snap.onchainShannons !== null ? `${ckb(snap.onchainShannons)} CKB` : "-"}
             </span>
           </div>
         </div>
@@ -733,7 +733,7 @@ function WalletTickRow({ tick }: { tick: LocalViewOrderTick }) {
             <ShieldCheck size={13} weight="bold" aria-hidden /> Verify
           </button>
         ) : (
-          <span className="text-ink-3">—</span>
+          <span className="text-ink-3">-</span>
         )}
       </td>
     </tr>
@@ -886,17 +886,17 @@ function Differences({ a, b }: { a: LocalViewResult; b: LocalViewResult }) {
   const rows = useMemo(() => [
     { k: "Final address", a: a.finalUrl, b: b.finalUrl },
     { k: "HTTP status", a: String(a.status), b: String(b.status) },
-    { k: "Title", a: a.facts.title ?? "—", b: b.facts.title ?? "—" },
-    { k: "Language", a: a.facts.lang ?? "—", b: b.facts.lang ?? "—" },
-    { k: "Currency", a: a.facts.currency ?? "—", b: b.facts.currency ?? "—" },
-    { k: "Prices shown", a: a.facts.prices.slice(0, 4).join(", ") || "—", b: b.facts.prices.slice(0, 4).join(", ") || "—" },
+    { k: "Title", a: a.facts.title ?? "-", b: b.facts.title ?? "-" },
+    { k: "Language", a: a.facts.lang ?? "-", b: b.facts.lang ?? "-" },
+    { k: "Currency", a: a.facts.currency ?? "-", b: b.facts.currency ?? "-" },
+    { k: "Prices shown", a: a.facts.prices.slice(0, 4).join(", ") || "-", b: b.facts.prices.slice(0, 4).join(", ") || "-" },
     { k: "Page size", a: bytes(a.bytes), b: bytes(b.bytes) },
-    { k: "Network", a: a.exit.network ?? "—", b: b.exit.network ?? "—" },
+    { k: "Network", a: a.exit.network ?? "-", b: b.exit.network ?? "-" },
   ], [a, b]);
   const diff = rows.filter((r) => r.a !== r.b).length;
   return (
     <Panel className="mt-6">
-      <PanelHeader title={<span className="flex items-center gap-2"><ArrowsLeftRight size={16} aria-hidden /> {diff ? `${diff} differences` : "No visible differences"}</span>}
+      <PanelHeader title={<span className="flex items-center gap-2"><ArrowsLeftRight size={16} aria-hidden /> {diff ? `${diff} ${diff === 1 ? "difference" : "differences"}` : "No visible differences"}</span>}
         description={`${countryName(a.country)} and ${countryName(b.country)}, same address, fetched at the same moment.`} />
       <div className="overflow-x-auto">
         <table className="w-full text-sm">

@@ -40,7 +40,7 @@ function hoursLabel(r: LiveRules): string {
   let prev = start;
   for (const h of [...r.allowedHours.slice(1), -1]) {
     if (h === prev + 1) { prev = h; continue; }
-    ranges.push(start === prev ? `${String(start).padStart(2, "0")}h` : `${String(start).padStart(2, "0")}–${String(prev + 1).padStart(2, "0")}h`);
+    ranges.push(start === prev ? `${String(start).padStart(2, "0")}h` : `${String(start).padStart(2, "0")}-${String(prev + 1).padStart(2, "0")}h`);
     start = prev = h;
   }
   const off = r.utcOffsetMin;
@@ -59,6 +59,8 @@ export function Live() {
     <a href={`${explorer}/transaction/${h}`} target="_blank" rel="noreferrer" className="font-mono text-accent underline-offset-4 hover:underline">{label ?? shortKey(h, 8, 6)}</a>
   );
   const committedAnchors = useMemo(() => (d?.anchors ?? []).filter((a) => a.txHash && a.status !== "failed"), [d]);
+  // Newest day first; within a day, the latest cut-off first (the API lists them in write order).
+  const anchorsByDay = useMemo(() => [...(d?.anchors ?? [])].sort((a, b) => b.day - a.day || b.upTo - a.upTo || b.createdAt - a.createdAt), [d]);
 
   async function verifyHere() {
     try {
@@ -163,7 +165,7 @@ export function Live() {
               <table className="w-full text-left text-sm">
                 <thead className="text-xs text-ink-3"><tr className="border-b border-line">{["Day (UTC)", "Receipts", "Total", "Root", "Transaction", "Status", ""].map((h) => <th key={h} className="px-4 py-2 font-medium">{h}</th>)}</tr></thead>
                 <tbody>
-                  {d.anchors.map((a) => {
+                  {anchorsByDay.map((a) => {
                     const res = anchorResult(a);
                     return (
                       <tr key={`${a.day}-${a.createdAt}`} className="border-b border-line last:border-0">
@@ -171,7 +173,7 @@ export function Live() {
                         <td className="px-4 py-2 tabular-nums">{a.count.toLocaleString()}</td>
                         <td className="px-4 py-2 tabular-nums">{ckb(a.total)} CKB</td>
                         <td className="px-4 py-2 font-mono text-xs">{shortKey(a.root, 10, 6)}</td>
-                        <td className="px-4 py-2">{a.txHash ? tx(a.txHash) : "–"}</td>
+                        <td className="px-4 py-2">{a.txHash ? tx(a.txHash) : "-"}</td>
                         <td className="px-4 py-2"><Badge tone={a.status === "committed" ? "accent" : a.status === "failed" ? "danger" : "warn"}>{a.status}</Badge></td>
                         <td className="px-4 py-2">{res && (res.ok ? <CheckCircle size={18} weight="fill" className="text-accent" /> : <span className="text-xs text-danger" title={res.why}><XCircle size={18} weight="fill" className="inline" /> {res.why}</span>)}</td>
                       </tr>
@@ -199,7 +201,7 @@ export function Live() {
                         <td className="whitespace-nowrap px-4 py-2 text-ink-2">{ago(r.settledAt)}</td>
                         <td className="px-4 py-2"><span className="font-mono text-xs">{shortKey(r.sharer, 6, 4)}</span>{r.country && <span className="ml-1 text-xs text-ink-3">{r.country}</span>}</td>
                         <td className="px-4 py-2 tabular-nums">{ckb(r.amount)} CKB</td>
-                        <td className="px-4 py-2 tabular-nums text-ink-2">{r.latencyMs != null ? `${r.latencyMs} ms` : "–"}</td>
+                        <td className="px-4 py-2 tabular-nums text-ink-2">{r.latencyMs != null ? `${r.latencyMs} ms` : "-"}</td>
                         <td className="px-4 py-2 font-mono text-xs">{shortKey(r.paymentHash, 10, 6)}</td>
                         <td className="px-4 py-2 font-mono text-xs text-ink-2">{shortKey(r.preimage, 10, 6)}</td>
                         <td className="px-4 py-2">{good ? <CheckCircle size={18} weight="fill" className="text-accent" aria-label="preimage verified" /> : <Warning size={18} weight="fill" className="text-danger" aria-label="preimage does not match" />}</td>

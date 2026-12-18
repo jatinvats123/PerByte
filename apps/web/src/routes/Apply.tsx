@@ -4,7 +4,7 @@ import { CheckCircle } from "@phosphor-icons/react";
 import { ApiError, gateway, type BuyerSignup } from "../lib/api.ts";
 import { CATEGORY_LABELS } from "../lib/format.ts";
 import { Page } from "../components/Layout.tsx";
-import { Button, Field, Input, Notice, Panel, Select, Textarea } from "../components/ui.tsx";
+import { Button, Field, Input, Notice, Panel, Select, Textarea, buttonClass } from "../components/ui.tsx";
 
 type Errors = Partial<Record<keyof BuyerSignup, string>>;
 
@@ -70,13 +70,13 @@ export function Apply() {
     return (
       <Page title="Application received" width="narrow">
         <Panel className="p-8">
-          <CheckCircle size={36} weight="duotone" className="text-accent" aria-hidden />
+          <CheckCircle size={36} className="text-accent" aria-hidden />
           <h2 className="mt-4 text-xl font-semibold tracking-tight">Thanks. A person will review it.</h2>
           <p className="mt-2 text-ink-2">
             When your application is approved you will receive an API key. Use it to sign in to the buyer console, top up and connect.
           </p>
           <p className="mt-4 text-sm text-ink-3">Reference: <span className="font-mono">{done}</span></p>
-          <Link to="/buyer" className="mt-6 inline-flex h-10 items-center rounded-[var(--radius-control)] border border-line-strong px-4 text-sm font-medium hover:border-ink-3">Go to the buyer console</Link>
+          <Link to="/buyer" className={buttonClass("secondary", "mt-6")}>Go to the buyer console</Link>
         </Panel>
       </Page>
     );

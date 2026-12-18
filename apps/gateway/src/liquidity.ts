@@ -69,11 +69,14 @@ const outpointTx = (o: Channel["channel_outpoint"]): string | null => {
   return (o as OutPoint).tx_hash ?? null;
 };
 
+const PEER_NOT_INITIALISED = /feature not found|waiting for peer to send Init/i;
+
 export class LiquidityDesk {
   private hubPubkey: string | null = null;
   /** Channel opens spend the hub's on-chain cells, so they run one at a time. */
   private openQueue: Promise<unknown> = Promise.resolve();
-  private readonly running = new Set<string>();
+  /** Channel setup in progress, by sharer pubkey. */
+  private readonly running = new Map<string, Promise<void>>();
 
   constructor(
     private readonly hub: HubNode,
@@ -88,18 +91,24 @@ export class LiquidityDesk {
   attach(session: SharerSession) {
     if (session.info.client !== "browser") return;
     session.liquidity = "checking";
-    if (this.running.has(session.pubkey)) return;
-    this.running.add(session.pubkey);
-    void this.run(session)
+    const busy = this.running.get(session.pubkey);
+    if (busy) {
+      // A reconnect while an earlier session's setup is still running: once that finishes (its
+      // channel ready, or given up), set up this session, which finds the channel if there is one.
+      void busy.then(() => { if (!session.closed) this.attach(session); });
+      return;
+    }
+    const job = this.run(session)
       .catch((err: Error) => {
         this.log.warn({ sharer: session.pubkey.slice(0, 12), err: err.message }, "could not set up a channel for the sharer");
         this.repo.upsertHubChannel({ pubkey: session.pubkey, fundingTx: null, amount: this.opts.fundingShannons, state: "failed", detail: err.message });
         if (!session.closed) session.setLiquidity("failed", { detail: err.message.slice(0, 300) });
       })
       .finally(() => this.running.delete(session.pubkey));
+    this.running.set(session.pubkey, job);
   }
 
-  private async hubKey(): Promise<string> {
+  async hubKey(): Promise<string> {
     this.hubPubkey ??= (await this.hub.nodeInfo()).pubkey;
     return this.hubPubkey;
   }
@@ -154,13 +163,24 @@ export class LiquidityDesk {
       // 3. Open.
       session.setLiquidity("opening", { detail: `hub is funding a ${Number(this.opts.fundingShannons / 100_000_000n)} CKB channel` });
       await (this.openQueue = this.openQueue.catch(() => {}).then(async () => {
-        if (session.closed) return;
-        const { temporary_channel_id } = await this.hub.openChannel({
-          pubkey: session.pubkey,
-          funding_amount: toHex(this.opts.fundingShannons),
-          public: false,
-          tlc_fee_proportional_millionths: toHex(this.opts.feePpm),
-        });
+        let opened: { temporary_channel_id: string } | undefined;
+        // A peer is listed as soon as it connects, but fnn refuses to open a channel until the
+        // peer's Init message has arrived ("feature not found, waiting for peer to send Init message").
+        for (let attempt = 1; !opened; attempt++) {
+          if (session.closed) return;
+          try {
+            opened = await this.hub.openChannel({
+              pubkey: session.pubkey,
+              funding_amount: toHex(this.opts.fundingShannons),
+              public: false,
+              tlc_fee_proportional_millionths: toHex(this.opts.feePpm),
+            });
+          } catch (err) {
+            if (!PEER_NOT_INITIALISED.test((err as Error).message) || attempt >= 10) throw err;
+            await sleep(this.opts.pollMs);
+          }
+        }
+        const { temporary_channel_id } = opened;
         log.info({ temporary_channel_id }, "hub opening channel to sharer");
         this.repo.upsertHubChannel({ pubkey: session.pubkey, fundingTx: null, amount: this.opts.fundingShannons, state: "opening" });
       }));

@@ -5,7 +5,7 @@ import { ApiError, EXTENSION_ZIP, agent, gateway, type AgentStatus, type Sharing
 import { useAsync, useEventStream, useNow } from "../lib/hooks.ts";
 import { ago, bytes, ckb, clock, countryName, CATEGORY_LABELS, duration, shortKey } from "../lib/format.ts";
 import { Page } from "../components/Layout.tsx";
-import { Badge, Button, Empty, Field, Input, Notice, Panel, PanelHeader, Skeleton, Stat, Toggle, cx } from "../components/ui.tsx";
+import { Badge, Button, Empty, Field, Input, Notice, Panel, PanelHeader, Skeleton, Stat, Toggle, buttonClass, cx } from "../components/ui.tsx";
 
 const PAUSE_TEXT: Record<string, string> = {
   user: "Sharing is off.",
@@ -48,14 +48,14 @@ function AgentMissing({ onRetry }: { onRetry: () => void }) {
             A Fiber node runs inside the browser; no install, no CKB needed (the channel deposit is sponsored). Unzip it, open chrome://extensions, turn on Developer mode and choose Load unpacked.
           </p>
         </div>
-        <a href={EXTENSION_ZIP} download className="inline-flex h-11 shrink-0 items-center gap-2 rounded-[var(--radius-control)] bg-accent px-5 font-medium text-accent-ink hover:bg-accent-hover">
+        <a href={EXTENSION_ZIP} download className={buttonClass("primary", "h-11 shrink-0 px-5")}>
           Download the extension
         </a>
       </Panel>
       <Panel className="p-6 md:p-8">
         <div className="grid gap-8 lg:grid-cols-[1fr_1.2fr]">
           <div>
-            <PlugsConnected size={32} weight="duotone" className="text-accent" aria-hidden />
+            <PlugsConnected size={32} className="text-accent" aria-hidden />
             <h2 className="mt-4 text-xl font-semibold tracking-tight">The agent is not running on this computer</h2>
             <p className="mt-2 max-w-[48ch] leading-relaxed text-ink-2">
               This page talks to the PerByte agent at 127.0.0.1:7777. Start it, then come back. It connects out to the network, so no router setup is needed.
@@ -186,6 +186,7 @@ export function Share() {
   const earnings = useAsync(() => agent.earnings(30), [], 4000);
   const wallet = useAsync(() => agent.wallet(), [], 10000);
   const [toggling, setToggling] = useState(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const now = useNow(1000);
   const reduce = useReducedMotion();
 
@@ -200,8 +201,11 @@ export function Share() {
 
   const setEnabled = async (v: boolean) => {
     setToggling(true);
+    setToggleError(null);
     try {
       setOverride(await agent.setEnabled(v));
+    } catch (err) {
+      setToggleError(err instanceof ApiError ? err.message : "Could not reach the agent.");
     } finally {
       setToggling(false);
     }
@@ -216,7 +220,7 @@ export function Share() {
             <p className="flex items-center gap-2 text-lg font-semibold tracking-tight">
               {h.tone === "accent" && status.enabled && (
                 <motion.span
-                  className="size-2 rounded-full bg-accent"
+                  className="size-2 rounded-[1px] bg-accent-fill"
                   animate={reduce ? undefined : { opacity: [1, 0.3, 1] }}
                   transition={{ duration: 1.8, repeat: Infinity }}
                   aria-hidden
@@ -238,6 +242,10 @@ export function Share() {
         )}
       </Panel>
 
+      {toggleError && (
+        <div className="mb-6"><Notice tone="danger" title={status.enabled ? "Could not stop sharing" : "Could not start sharing"}>{toggleError}</Notice></div>
+      )}
+
       {status.gateway.state === "rejected" && (
         <div className="mb-6"><Notice tone="danger" title="This agent's registration is no longer valid">{status.gateway.error} Restart the agent to register again.</Notice></div>
       )}
@@ -247,11 +255,11 @@ export function Share() {
         <Stat label="Earned in total" value={`${ckb(status.earnings.totalShannons)} CKB`} sub={`${status.earnings.totalTicks} megabytes paid`} />
         <div className="flex flex-col gap-1">
           <span className="text-sm text-ink-3">Shared today</span>
-          <span className="tabular font-mono text-2xl font-medium tracking-tight">{bytes(status.usage.today)}</span>
+          <span className="tabular font-mono text-[26px] font-medium leading-tight tracking-tight">{bytes(status.usage.today)}</span>
           {status.usage.cap > 0 ? (
             <div className="mt-1 flex items-center gap-2 text-sm text-ink-3">
-              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={Math.round(capPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Daily limit used">
-                <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${capPct}%` }} />
+              <div className="h-1.5 flex-1 overflow-hidden bg-surface-2" role="progressbar" aria-valuenow={Math.round(capPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Daily limit used">
+                <div className="h-full bg-accent-fill transition-[width] duration-500" style={{ width: `${capPct}%` }} />
               </div>
               of {bytes(status.usage.cap, 0)}
             </div>

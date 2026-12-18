@@ -4,7 +4,7 @@ import { gateway } from "../lib/api.ts";
 import { useAsync } from "../lib/hooks.ts";
 import { ckb } from "../lib/format.ts";
 import { Page } from "../components/Layout.tsx";
-import { Panel, Skeleton } from "../components/ui.tsx";
+import { Panel, Skeleton, buttonClass } from "../components/ui.tsx";
 import { Reveal } from "../components/Reveal.tsx";
 
 const accepted = [
@@ -33,7 +33,7 @@ export function Buyers() {
       title="Residential bandwidth, billed per megabyte"
       description="Prepay in CKB over Fiber, connect through a standard HTTPS proxy, and pay only for the bytes you move. No monthly plan."
       actions={
-        <Link to="/buyers/apply" className="inline-flex h-10 items-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover">
+        <Link to="/buyers/apply" className={buttonClass("primary")}>
           Apply for access <ArrowRight size={16} weight="bold" />
         </Link>
       }
@@ -77,7 +77,7 @@ export function Buyers() {
           <div className="mt-6 grid gap-x-8 gap-y-7 sm:grid-cols-2">
             {accepted.map((a) => (
               <div key={a.t} className="flex gap-3">
-                <CheckCircle size={22} weight="duotone" className="mt-0.5 shrink-0 text-accent" aria-hidden />
+                <CheckCircle size={22} className="mt-0.5 shrink-0 text-accent" aria-hidden />
                 <div>
                   <h3 className="font-medium">{a.t}</h3>
                   <p className="mt-1 text-sm leading-relaxed text-ink-2">{a.d}</p>
@@ -92,7 +92,7 @@ export function Buyers() {
             <ul className="mt-5 space-y-3">
               {refused.map((r) => (
                 <li key={r} className="flex items-start gap-3 text-ink-2">
-                  <XCircle size={20} weight="duotone" className="mt-0.5 shrink-0 text-danger" aria-hidden />{r}
+                  <XCircle size={20} className="mt-0.5 shrink-0 text-danger" aria-hidden />{r}
                 </li>
               ))}
             </ul>

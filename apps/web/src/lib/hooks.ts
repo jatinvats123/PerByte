@@ -10,6 +10,7 @@ export interface AsyncState<T> {
 /**
  * Loads `fn` on mount and whenever `deps` change; re-polls every `intervalMs` if given.
  * Keeps the last good data while refreshing, so polling never flashes a skeleton.
+ * Polling stops after a 401/403: retrying a refused key or token only repeats the refusal.
  */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], intervalMs?: number): AsyncState<T> {
   const [data, setData] = useState<T>();
@@ -23,17 +24,20 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], intervalMs?: 
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
+      let refused = false;
       try {
         const v = await fnRef.current();
         if (!alive) return;
         setData(v);
         setError(null);
       } catch (err) {
+        const status = (err as { status?: unknown }).status;
+        refused = status === 401 || status === 403;
         if (alive) setError(err as Error);
       } finally {
         if (alive) {
           setLoading(false);
-          if (intervalMs) timer = setTimeout(run, intervalMs);
+          if (intervalMs && !refused) timer = setTimeout(run, intervalMs);
         }
       }
     };

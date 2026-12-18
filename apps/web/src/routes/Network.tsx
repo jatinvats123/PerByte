@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CheckCircle, Clock, DownloadSimple, PuzzlePiece, Table, ChartBar, XCircle, ChatCircleText, Star } from "@phosphor-icons/react";
 import { Link } from "react-router";
 import { Page } from "../components/Layout.tsx";
-import { Badge, Button, Empty, Field, Input, Panel, PanelHeader, Select, Skeleton, Stat, Textarea, cx } from "../components/ui.tsx";
+import { Badge, Button, Empty, Field, Input, Panel, PanelHeader, Select, Skeleton, Stat, Textarea, buttonClass, cx } from "../components/ui.tsx";
 import { EXTENSION_ZIP, exportUrl, gateway, type FeedbackInput, type HypothesisStatus, type PilotReport } from "../lib/api.ts";
 import { useAsync, useNow } from "../lib/hooks.ts";
 import { ago, ckb, countryName } from "../lib/format.ts";
@@ -55,7 +55,7 @@ function PaymentsPerHour({ hours }: { hours: PilotReport["hourly"] }) {
               {hours.map((x, i) => (
                 <div key={x.hour} className="flex h-full flex-1 items-end" onMouseEnter={() => setHover(i)}>
                   <div
-                    className={cx("w-full rounded-t-[4px] transition-colors", x.paid ? (hover === i ? "bg-accent-hover" : "bg-accent") : "bg-line")}
+                    className={cx("w-full rounded-t-[1px] transition-colors", x.paid ? (hover === i ? "bg-accent" : "bg-accent-fill") : "bg-line")}
                     style={{ height: x.paid ? `${Math.max(3, (x.paid / max) * 100)}%` : "2px" }}
                   />
                 </div>
@@ -96,7 +96,8 @@ function FeedbackForm() {
       onSubmit={async (e) => {
         e.preventDefault();
         setState({ s: "sending" });
-        try { await gateway.feedback({ ...f, country: f.country || undefined }); setState({ s: "sent" }); }
+        // The gateway takes a two-letter country code or none; a half-typed one is left out rather than refused.
+        try { await gateway.feedback({ ...f, text: f.text.trim(), country: f.country?.length === 2 ? f.country : undefined }); setState({ s: "sent" }); }
         catch (err) { setState({ s: "error", message: (err as Error).message }); }
       }}
     >
@@ -112,7 +113,7 @@ function FeedbackForm() {
           </Select>
         </Field>
         <Field label="Country (optional)" htmlFor="fb-country">
-          <Input id="fb-country" maxLength={2} placeholder="IN" value={f.country ?? ""} onChange={(e) => setF({ ...f, country: e.target.value.toUpperCase() })} />
+          <Input id="fb-country" maxLength={2} placeholder="IN" value={f.country ?? ""} onChange={(e) => setF({ ...f, country: e.target.value.replace(/[^a-z]/gi, "").toUpperCase() })} />
         </Field>
       </div>
       <Field label="How did it go?" htmlFor="fb-text" hint="What worked, what broke, would you keep sharing? No personal details, please.">
@@ -154,7 +155,7 @@ export function Network() {
         />
         <Stat label="Sharers so far" value={d ? String(d.network.sharersEver) : "…"} sub={d ? `${plural(d.network.countriesEver, "country", "countries")} · ${plural(d.network.networksEver, "network")}${d.network.team ? ` · ${d.network.team} ours` : ""}` : undefined} className="bg-surface p-5" />
         <Stat label="Fiber payments, 7 days" value={d ? d.network.paymentsWeek.toLocaleString() : "…"} sub={d ? `${ckb(d.network.paidWeekShannons)} CKB for ${d.network.mibWeek.toLocaleString()} MiB` : undefined} className="bg-surface p-5" />
-        <Stat label="Median payment" value={d ? (d.network.p50Ms24h === null ? "–" : `${d.network.p50Ms24h} ms`) : "…"} sub="settle time, last 24 h" className="bg-surface p-5" />
+        <Stat label="Median payment" value={d ? (d.network.p50Ms24h === null ? "-" : `${d.network.p50Ms24h} ms`) : "…"} sub="settle time, last 24 h" className="bg-surface p-5" />
         <Stat label="Manual channel actions" value={d ? String(d.network.manualChannelActions) : "…"} sub={d ? (d.network.failover.failovers ? `failover finished ${d.network.failover.recovered} of ${d.network.failover.failovers} dropped downloads` : "no dropped downloads yet") : undefined} className="bg-surface p-5" />
       </div>
 
@@ -202,7 +203,7 @@ export function Network() {
         </Panel>
 
         <Panel>
-          <PanelHeader title="Reliability" description="Score 0–100 over 7 days: streams finished, payouts settled, connection drops. Buyers are routed to higher scores first." />
+          <PanelHeader title="Reliability" description="Score 0 to 100 over 7 days: streams finished, payouts settled, connection drops. Buyers are routed to higher scores first." />
           {!d ? <div className="p-5"><Skeleton className="h-24 w-full" /></div> : d.leaderboard.length === 0 ? (
             <p className="p-5 text-sm text-ink-3">No sharer has been online in the last 7 days.</p>
           ) : (
@@ -217,7 +218,7 @@ export function Network() {
                     <tr key={s.pubkey} className="border-t border-line">
                       <td className="px-5 py-2">
                         <span className="flex items-center gap-2 whitespace-nowrap">
-                          <span className={cx("size-2 rounded-full", s.online ? "bg-accent" : "bg-line-strong")} aria-label={s.online ? "online" : "offline"} />
+                          <span className={cx("size-2 rounded-[1px]", s.online ? "bg-accent-fill" : "bg-line-strong")} aria-label={s.online ? "online" : "offline"} />
                           <span className="font-sans text-ink">{countryName(s.country)}</span>
                           <span className="text-xs text-ink-3">{s.pubkey}</span>
                           {s.client && <Badge>{s.client}</Badge>}
@@ -226,8 +227,8 @@ export function Network() {
                       </td>
                       <td className="px-3 py-2 text-right text-ink">{s.score}</td>
                       <td className="px-3 py-2 text-right">{s.onlineHours} h</td>
-                      <td className="px-3 py-2 text-right">{s.streams ? `${s.streams - s.streamsFailed}/${s.streams}` : "–"}</td>
-                      <td className="px-3 py-2 text-right">{s.paid + s.payFailed ? `${s.paid}/${s.paid + s.payFailed}` : "–"}</td>
+                      <td className="px-3 py-2 text-right">{s.streams ? `${s.streams - s.streamsFailed}/${s.streams}` : "-"}</td>
+                      <td className="px-3 py-2 text-right">{s.paid + s.payFailed ? `${s.paid}/${s.paid + s.payFailed}` : "-"}</td>
                       <td className="px-5 py-2 text-right">{s.drops}</td>
                     </tr>
                   ))}
@@ -269,10 +270,10 @@ export function Network() {
               <li>3. Click the PerByte icon and switch sharing on. Your Fiber node starts inside the browser and earns per MiB.</li>
             </ol>
             <div className="flex flex-wrap gap-3 border-t border-line px-5 py-4">
-              <a href={EXTENSION_ZIP} download className="inline-flex h-10 items-center gap-2 rounded-[var(--radius-control)] bg-accent px-4 text-sm font-medium text-accent-ink hover:bg-accent-hover">
+              <a href={EXTENSION_ZIP} download className={buttonClass("primary")}>
                 <DownloadSimple size={16} weight="bold" /> Sharer extension (.zip)
               </a>
-              <Link to="/share" className="inline-flex h-10 items-center rounded-[var(--radius-control)] border border-line-strong px-4 text-sm font-medium text-ink hover:border-ink-3">Desktop agent instead</Link>
+              <Link to="/share" className={buttonClass("secondary")}>Desktop agent instead</Link>
             </div>
           </Panel>
 

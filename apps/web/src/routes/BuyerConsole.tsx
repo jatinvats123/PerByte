@@ -87,7 +87,7 @@ function TopUp({ apiKey, onPaid }: { apiKey: string; onPaid: () => void }) {
       <div className="p-5">
         {invoice.status === "paid" ? (
           <div className="flex flex-col items-start gap-3">
-            <CheckCircle size={32} weight="duotone" className="text-accent" aria-hidden />
+            <CheckCircle size={32} className="text-accent" aria-hidden />
             <p className="font-medium">{ckb(invoice.amount)} CKB added to your balance.</p>
             <Button variant="secondary" onClick={() => setInvoice(null)}>New top-up</Button>
           </div>
@@ -138,7 +138,7 @@ export function BuyerConsole() {
 
   if (!apiKey) return <SignIn onKey={setApiKey} />;
   const m = me.data;
-  const mibLeft = m ? Number(BigInt(m.balance) / BigInt(m.pricePerMiB)) : 0;
+  const mibLeft = m && BigInt(m.pricePerMiB) > 0n ? Number(BigInt(m.balance) / BigInt(m.pricePerMiB)) : 0;
 
   return (
     <Page

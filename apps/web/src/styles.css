@@ -1,57 +1,67 @@
 @import "tailwindcss";
-@import "@fontsource-variable/geist";
-@import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
 
 /*
-  PerByte design tokens.
-  One accent (Fiber green), zinc neutrals, light + dark from prefers-color-scheme.
-  Shape system: controls (buttons, inputs, pills) 8px; panels 14px. Nothing else.
+  PerByte design tokens. The idea is a meter, not a SaaS template:
+  - hairline rules group things; panels carry no shadows
+  - near-square corners: controls 3px, panels 4px, nothing rounder (switch thumb excepted)
+  - ink is the primary action colour; Fiber green is reserved for paid, live and earned
+  - numbers are IBM Plex Mono, tabular; text is Archivo, headlines slightly condensed
+  Light and dark follow prefers-color-scheme.
 */
 :root {
-  --bg: #f7f8f7;
-  --surface: #ffffff;
-  --surface-2: #f0f2f1;
-  --line: #e1e5e3;
-  --line-strong: #cdd3d0;
-  --text: #121614;
-  --text-2: #4a524e;
-  --text-3: #6b736f;
-  --accent: #127a5a;
-  --accent-hover: #0e6649;
-  --accent-soft: #e3f2ec;
-  --accent-ink: #f4f7f5;
-  --warn: #9a5b00;
-  --warn-soft: #fbf0dd;
-  --danger: #b4232f;
-  --danger-soft: #fbe6e7;
-  --shadow: 0 1px 2px rgb(18 40 30 / 0.05), 0 8px 24px -12px rgb(18 40 30 / 0.12);
+  --bg: #f1f3f1;
+  --surface: #fafbfa;
+  --surface-2: #e8ebe8;
+  --line: #d6dbd7;
+  --line-strong: #b9c0bb;
+  --text: #0e1310;
+  --text-2: #3c4540;
+  --text-3: #5d6762;
+  --primary: #0e1310;
+  --primary-hover: #26302b;
+  --primary-ink: #f1f3f1;
+  --accent: #0d7351;
+  --accent-hover: #0a5e42;
+  --accent-fill: #1a9e70;
+  --accent-soft: #d5ebe1;
+  --accent-ink: #f1f3f1;
+  --warn: #8a5300;
+  --warn-soft: #f6e8cf;
+  --danger: #a81f2b;
+  --danger-soft: #f6dfe1;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d0f0e;
-    --surface: #141716;
-    --surface-2: #1b1f1d;
-    --line: #262b29;
-    --line-strong: #343a37;
-    --text: #edf0ee;
-    --text-2: #b3bbb7;
-    --text-3: #8b938f;
-    --accent: #3fbf8f;
-    --accent-hover: #5fd0a4;
-    --accent-soft: #11291f;
-    --accent-ink: #07130e;
-    --warn: #e5a54a;
-    --warn-soft: #2a1e0c;
+    --bg: #0a0c0b;
+    --surface: #101311;
+    --surface-2: #171b19;
+    --line: #232926;
+    --line-strong: #353d39;
+    --text: #e6ebe8;
+    --text-2: #a9b3ae;
+    --text-3: #838d88;
+    --primary: #e6ebe8;
+    --primary-hover: #ffffff;
+    --primary-ink: #0a0c0b;
+    --accent: #45d09c;
+    --accent-hover: #6ddcb2;
+    --accent-fill: #2fb784;
+    --accent-soft: #0f2a20;
+    --accent-ink: #06120d;
+    --warn: #e2a54c;
+    --warn-soft: #2a1d0a;
     --danger: #f07a83;
-    --danger-soft: #2c1215;
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -12px rgb(0 0 0 / 0.5);
+    --danger-soft: #2b1114;
   }
 }
 
 @theme inline {
-  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
@@ -60,29 +70,45 @@
   --color-ink: var(--text);
   --color-ink-2: var(--text-2);
   --color-ink-3: var(--text-3);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-ink: var(--primary-ink);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
+  --color-accent-fill: var(--accent-fill);
   --color-accent-soft: var(--accent-soft);
   --color-accent-ink: var(--accent-ink);
   --color-warn: var(--warn);
   --color-warn-soft: var(--warn-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
-  --radius-control: 8px;
-  --radius-panel: 14px;
-  --shadow-panel: var(--shadow);
+  --radius-control: 3px;
+  --radius-panel: 4px;
+  --shadow-panel: none;
 }
 
 html {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
+  font-stretch: 100%;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
 body {
   min-height: 100dvh;
+}
+
+/* Headlines run slightly condensed and heavy, like a label on equipment. */
+h1, h2 {
+  font-stretch: 88%;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+h3 {
+  font-weight: 650;
 }
 
 ::selection {

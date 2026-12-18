@@ -144,3 +144,20 @@ test("config: refuses loss-making prices and requires an admin token in producti
   const c = loadConfig({ PERBYTE_TICK_BYTES: String(512 * 1024) });
   assert.equal(c.terms.pricePerTick, "500000", "price per tick follows tick size");
 });
+
+test("reliability rows show where a sharer was routed (its verified exit), not the country it declared", () => {
+  const repo = new Repo(openDb(":memory:"));
+  const pk = "02" + "ef".repeat(32);
+  const now = Date.now();
+  repo.registerSharer(pk, "NG", now - 3_600_000);
+  repo.startSession("s1", pk, "NG", now - 3_000_000);
+  repo.endSession("s1", "socket closed (1000)", { bytes: 0, ticksPaid: 0, earned: 0n }, now - 1_000_000, { client: "browser", network: "Example ISP", country: "IN" });
+  const [row] = repo.reliabilityStats(now - 86_400_000, now);
+  assert.equal(row?.country, "IN");
+
+  // With no session that recorded its route yet, the declared country is all there is.
+  const other = "03" + "ef".repeat(32);
+  repo.registerSharer(other, "KE", now - 3_600_000);
+  repo.startSession("s2", other, "KE", now - 600_000);
+  assert.equal(repo.reliabilityStats(now - 86_400_000, now).find((r) => r.pubkey === other)?.country, "KE");
+});

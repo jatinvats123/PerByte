@@ -146,7 +146,11 @@ export function pilotReport(repo: Repo, tunnels: TunnelServer, reliability: Reli
       failover,
     },
     hourly: hours,
-    leaderboard: reliability.table().slice(0, 15).map((r) => ({ ...r, pubkey: short(r.pubkey), online: online.some((s) => s.pubkey === r.pubkey) })),
+    leaderboard: reliability.table().slice(0, 15).map((r) => {
+      const live = online.find((s) => s.pubkey === r.pubkey);
+      // An online sharer is shown where it is routed now (its verified exit), like the countries table.
+      return { ...r, country: live?.country ?? r.country, pubkey: short(r.pubkey), online: !!live };
+    }),
     feedback: { ...repo.feedbackSummary(), quotes: repo.feedback({ publicOnly: true, limit: 12 }).map(({ role, rating, text, country, createdAt }) => ({ role, rating, text, country, createdAt })) },
   };
 }

@@ -62,9 +62,12 @@ export function Admin() {
   const [draft, setDraft] = useState("");
   const [filter, setFilter] = useState<Filter>("pending");
   const [issued, setIssued] = useState<{ company: string; key: string } | null>(null);
+  // A development gateway without a token answers without one; polling stops after a 401/403.
   const overview = useAsync(() => gateway.admin.overview(token), [token], 3000);
   const buyers = useAsync(() => gateway.admin.buyers(token, filter), [token, filter]);
   const denied = overview.error instanceof ApiError && (overview.error.status === 401 || overview.error.status === 403);
+
+  const disabled = overview.error instanceof ApiError && overview.error.code === "admin_disabled";
 
   if (denied) {
     const submit = (e: FormEvent) => {
@@ -75,7 +78,8 @@ export function Admin() {
       <Page title="Operator" description="Enter the gateway admin token." width="narrow">
         <Panel>
           <form onSubmit={submit} className="flex flex-col gap-5 p-6 md:p-8">
-            <Field label="Admin token" htmlFor="admin" error={token ? "That token was not accepted." : null}>
+            {disabled && <Notice tone="warn" title="Admin access is disabled on this gateway">Set PERBYTE_ADMIN_TOKEN on the gateway to turn it on.</Notice>}
+            <Field label="Admin token" htmlFor="admin" error={token && !disabled ? "That token was not accepted." : null}>
               <Input id="admin" type="password" autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} />
             </Field>
             <Button type="submit" className="self-end">Continue</Button>
@@ -124,7 +128,7 @@ export function Admin() {
                     role="tab"
                     aria-selected={filter === f}
                     onClick={() => setFilter(f)}
-                    className={cx("rounded-[6px] px-3 py-1.5 text-sm capitalize transition-colors", filter === f ? "bg-surface text-ink shadow-sm" : "text-ink-3 hover:text-ink")}
+                    className={cx("rounded-[var(--radius-control)] px-3 py-1.5 text-sm capitalize transition-colors", filter === f ? "bg-surface text-ink" : "text-ink-3 hover:text-ink")}
                   >
                     {f}
                   </button>

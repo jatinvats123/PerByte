@@ -289,7 +289,9 @@ export class Repo {
    */
   reliabilityStats(since: number, now = Date.now()): ReliabilityRow[] {
     return this.db.prepare(`
-      SELECT s.pubkey, s.country, s.cohort,
+      SELECT s.pubkey, s.cohort,
+        -- Where the sharer was last routed (its verified exit, recorded when a session ends), else the declared country.
+        COALESCE((SELECT x.country FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND x.client IS NOT NULL ORDER BY started_at DESC LIMIT 1), s.country) AS country,
         (SELECT client FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND x.client IS NOT NULL ORDER BY started_at DESC LIMIT 1) AS client,
         (SELECT COUNT(*) FROM sessions x WHERE x.sharer_pubkey = s.pubkey AND COALESCE(x.ended_at, :now) >= :since) AS sessions,
         (SELECT COALESCE(SUM(MIN(COALESCE(x.ended_at, :now), :now) - MAX(x.started_at, :since)), 0) FROM sessions x
