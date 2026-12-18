@@ -61,7 +61,7 @@ If my connection is being used every second, I should be paid every second. Card
 Fiber is the reason this can work at all. One MiB at our planned launch price is worth about $0.0005. Only a payment channel network can pay that much, that often, with fees below the payment itself.
 
 ```mermaid
-flowchart LR
+flowchart TB
     buyer[Business or LocalView visitor] -->|HTTPS proxy or API| gw[PerByte gateway]
     gw -->|WebSocket tunnel| sharer[Home sharer: Chrome extension or desktop agent]
     gw -->|one Fiber payment per MiB| hub[Hub, our LSP]
