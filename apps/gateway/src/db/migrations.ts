@@ -273,4 +273,36 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
         WHERE client IS NOT NULL AND NOT EXISTS (SELECT 1 FROM payouts p WHERE p.session_id = sessions.id AND p.country IS NOT NULL);
     `,
   },
+  {
+    id: 7,
+    name: "localview showcase: recorded sandbox fetches",
+    // Persisted snapshots of complete sandbox-host LocalView fetches so the demo stays informative
+    // when no home sharer is online. Never stores buyer URLs, unmasked IPs or buyer identity.
+    sql: `
+      CREATE TABLE localview_showcase (
+        id            TEXT PRIMARY KEY,
+        created_at    INTEGER NOT NULL,
+        country       TEXT NOT NULL,
+        url           TEXT NOT NULL,
+        final_url     TEXT NOT NULL,
+        exit_country  TEXT,
+        exit_network  TEXT,
+        exit_city     TEXT,
+        exit_ip       TEXT NOT NULL,
+        exit_verified INTEGER NOT NULL DEFAULT 0,
+        sharer        TEXT NOT NULL,
+        client        TEXT NOT NULL,
+        status        INTEGER NOT NULL,
+        bytes         INTEGER NOT NULL,
+        first_byte_ms INTEGER NOT NULL,
+        total_ms      INTEGER NOT NULL,
+        facts         TEXT NOT NULL,
+        legs          TEXT NOT NULL,
+        receipts      TEXT NOT NULL,
+        content_type  TEXT NOT NULL,
+        html          TEXT
+      );
+      CREATE INDEX localview_showcase_country ON localview_showcase(country, created_at DESC);
+    `,
+  },
 ];

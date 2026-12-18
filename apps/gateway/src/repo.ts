@@ -428,9 +428,87 @@ export class Repo {
   }
 
   /** Successful payouts on a session since `since` (LocalView shows them as proof of payment). */
-  payoutsSince(sessionId: string, since: number, limit = 20): { payment_hash: string; amount: string; fee: string | null; latency_ms: number | null; settled_at: number | null }[] {
-    return this.db.prepare("SELECT payment_hash, amount, fee, latency_ms, settled_at FROM payouts WHERE session_id = ? AND status = 'success' AND created_at >= ? ORDER BY created_at LIMIT ?")
+  payoutsSince(sessionId: string, since: number, limit = 20): { payment_hash: string; preimage: string | null; amount: string; fee: string | null; latency_ms: number | null; settled_at: number | null }[] {
+    return this.db.prepare("SELECT payment_hash, preimage, amount, fee, latency_ms, settled_at FROM payouts WHERE session_id = ? AND status = 'success' AND created_at >= ? ORDER BY created_at LIMIT ?")
       .all(sessionId, since, limit) as never;
+  }
+
+  /** Looks up preimages by payment hash (used to fill showcase receipts if a preimage lands late). */
+  preimagesFor(hashes: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    if (hashes.length === 0) return out;
+    const stmt = this.db.prepare("SELECT preimage FROM payouts WHERE payment_hash = ? AND status = 'success' AND preimage IS NOT NULL");
+    for (const h of hashes) {
+      const r = stmt.get(h) as { preimage: string } | undefined;
+      if (r?.preimage) out.set(h, r.preimage);
+    }
+    return out;
+  }
+
+  /** Latest time any sharer session ended, or null if none has ever ended. */
+  lastSharerSeenAt(): number | null {
+    const r = this.db.prepare("SELECT MAX(ended_at) AS t FROM sessions WHERE ended_at IS NOT NULL").get() as { t: number | null };
+    return r.t == null ? null : Number(r.t);
+  }
+
+  /** Saves a verified sandbox LocalView fetch and trims older showcase rows beyond `maxPerCountry`. */
+  saveShowcase(row: ShowcaseInput, maxPerCountry = 3) {
+    transaction(this.db, () => {
+      this.db.prepare(`INSERT OR REPLACE INTO localview_showcase
+        (id, created_at, country, url, final_url, exit_country, exit_network, exit_city, exit_ip, exit_verified, sharer, client,
+         status, bytes, first_byte_ms, total_ms, facts, legs, receipts, content_type, html)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(
+          row.id, row.createdAt, row.country, row.url, row.finalUrl, row.exitCountry, row.exitNetwork, row.exitCity, row.exitIp,
+          row.exitVerified ? 1 : 0, row.sharer, row.client, row.status, row.bytes, row.firstByteMs, row.totalMs,
+          row.facts, row.legs, row.receipts, row.contentType, row.html,
+        );
+      this.db.prepare(`DELETE FROM localview_showcase
+        WHERE country = ? AND id NOT IN (
+          SELECT id FROM localview_showcase WHERE country = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+        )`).run(row.country, row.country, maxPerCountry);
+    });
+  }
+
+  /** Saved showcase fetches, newest first, omitting the HTML body (preview served by id). */
+  recentShowcase(): ShowcaseSummaryRow[] {
+    return (this.db.prepare(`SELECT id, created_at, country, url, final_url, exit_country, exit_network, exit_city, exit_ip, exit_verified,
+      sharer, client, status, bytes, first_byte_ms, total_ms, facts, legs, receipts, content_type, html IS NOT NULL AS has_html
+      FROM localview_showcase ORDER BY created_at DESC, rowid DESC`).all() as Record<string, unknown>[])
+      .map((r) => ({
+        id: String(r.id),
+        created_at: Number(r.created_at),
+        country: String(r.country),
+        url: String(r.url),
+        final_url: String(r.final_url),
+        exit_country: (r.exit_country as string | null) ?? null,
+        exit_network: (r.exit_network as string | null) ?? null,
+        exit_city: (r.exit_city as string | null) ?? null,
+        exit_ip: String(r.exit_ip),
+        exit_verified: Number(r.exit_verified) === 1,
+        sharer: String(r.sharer),
+        client: String(r.client) as "agent" | "browser",
+        status: Number(r.status),
+        bytes: Number(r.bytes),
+        first_byte_ms: Number(r.first_byte_ms),
+        total_ms: Number(r.total_ms),
+        facts: String(r.facts),
+        legs: String(r.legs),
+        receipts: String(r.receipts),
+        content_type: String(r.content_type),
+        has_html: Number(r.has_html) === 1,
+      }));
+  }
+
+  updateShowcaseReceipts(id: string, receiptsJson: string) {
+    this.db.prepare("UPDATE localview_showcase SET receipts = ? WHERE id = ?").run(receiptsJson, id);
+  }
+
+  showcasePreview(id: string): { html: string; finalUrl: string; contentType: string } | null {
+    const r = this.db.prepare("SELECT html, final_url, content_type FROM localview_showcase WHERE id = ? AND html IS NOT NULL").get(id) as
+      | { html: string; final_url: string; content_type: string }
+      | undefined;
+    return r ? { html: r.html, finalUrl: r.final_url, contentType: r.content_type } : null;
   }
 
   // ── Receipts, rulebooks, anchors (public ledger) ─────────────────────────────
@@ -533,4 +611,52 @@ export interface SharerJourney {
 
 export interface FeedbackRow {
   id: number; role: string; rating: number; text: string; country: string | null; quoteOk: boolean; approved: boolean; createdAt: number;
+}
+
+export interface ShowcaseInput {
+  id: string;
+  createdAt: number;
+  country: string;
+  url: string;
+  finalUrl: string;
+  exitCountry: string | null;
+  exitNetwork: string | null;
+  exitCity: string | null;
+  exitIp: string;
+  exitVerified: boolean;
+  sharer: string;
+  client: "agent" | "browser";
+  status: number;
+  bytes: number;
+  firstByteMs: number;
+  totalMs: number;
+  facts: string;
+  legs: string;
+  receipts: string;
+  contentType: string;
+  html: string | null;
+}
+
+export interface ShowcaseSummaryRow {
+  id: string;
+  created_at: number;
+  country: string;
+  url: string;
+  final_url: string;
+  exit_country: string | null;
+  exit_network: string | null;
+  exit_city: string | null;
+  exit_ip: string;
+  exit_verified: boolean;
+  sharer: string;
+  client: "agent" | "browser";
+  status: number;
+  bytes: number;
+  first_byte_ms: number;
+  total_ms: number;
+  facts: string;
+  legs: string;
+  receipts: string;
+  content_type: string;
+  has_html: boolean;
 }
