@@ -9,7 +9,12 @@
 {$PERBYTE_DOMAIN} {
 	encode zstd gzip
 
-	header {
+	# Site-wide headers for everything except LocalView previews. This block deletes a header
+	# (-Server), which makes Caddy apply it after the upstream response, so on a preview it would
+	# overwrite the gateway's preview policy with X-Frame-Options DENY and frame-ancestors 'none'
+	# and the preview iframe would never load. Hence the path exclusion.
+	@site not path /api/localview/view/*
+	header @site {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
@@ -22,14 +27,13 @@
 		-Server
 	}
 
-	# LocalView page previews carry their own, stricter policy (set by the gateway): no scripts,
-	# images and styles from https only, framable by this site alone. COEP/CORP match the parent page.
+	# LocalView page previews carry their own, stricter policy, set by the gateway
+	# (apps/gateway/src/api/app.ts): no scripts, images and styles from https only, framable by this
+	# site alone, COEP/CORP matching the parent page. Caddy only adds HSTS and drops Server.
 	@preview path /api/localview/view/*
 	header @preview {
-		Content-Security-Policy "default-src 'none'; img-src https: data:; style-src https: 'unsafe-inline'; font-src https: data:; media-src https:; sandbox; frame-ancestors 'self'"
-		Cross-Origin-Embedder-Policy "credentialless"
-		Cross-Origin-Resource-Policy "same-origin"
-		X-Frame-Options "SAMEORIGIN"
+		Strict-Transport-Security "max-age=31536000"
+		-Server
 	}
 
 	# Gateway API, health check and the sharer agents' WebSocket tunnel.
