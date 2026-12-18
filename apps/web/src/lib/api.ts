@@ -60,6 +60,7 @@ export interface PaymentTerms {
 export interface NetworkStats {
   sharersOnline: number;
   sharersAvailable: number;
+  lastSeenAt: number | null;
   byCountry: Record<string, number>;
   pricing: { sharerPerMiB: string; buyerPerMiB: string; currency: string };
   proxy: ProxyAddress;
@@ -70,6 +71,33 @@ export interface NetworkStats {
 
 // ── LocalView ──────────────────────────────────────────────────────────────
 export interface LocalViewCountry { country: string; sharers: number; networks: string[]; verified: number; browser: number }
+
+export interface LocalViewReceipt {
+  paymentHash: string;
+  preimage: string | null;
+  amount: string;
+  fee: string | null;
+  latencyMs: number | null;
+  settledAt: number | null;
+}
+
+export interface LocalViewShowcase {
+  id: string;
+  recordedAt: number;
+  country: string;
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  preview: { path: string; rawPath: string } | null;
+  bytes: number;
+  timing: { firstByteMs: number; totalMs: number };
+  exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
+  sharer: string;
+  facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
+  legs: { sharer: string; country: string; network: string | null; client: "agent" | "browser"; bytes: number; resumedFrom: number | null; outcome: string }[];
+  receipts: LocalViewReceipt[];
+}
 
 export interface LocalViewResult {
   id: string;
@@ -87,7 +115,7 @@ export interface LocalViewResult {
   sharer: string;
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
   billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
-  payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
+  payments: { paymentHash: string; preimage?: string | null; amount: string; fee: string | null; latencyMs: number | null }[];
   complete?: boolean;
   /** One per sharer that worked on the fetch; two or more means a sharer dropped and another resumed. */
   legs?: { sharer: string; country: string; network: string | null; client: "agent" | "browser"; bytes: number; resumedFrom: number | null; outcome: string }[];
@@ -241,6 +269,7 @@ export const gateway = {
   },
   localview: {
     countries: () => request<{ countries: LocalViewCountry[]; pricePerMiB: string; maxBytes: number }>(GATEWAY, "GET", "/api/localview/countries"),
+    recent: () => request<{ fetches: LocalViewShowcase[] }>(GATEWAY, "GET", "/api/localview/recent"),
     usage: () => request<{ fetches: number; bytes: number; limits: { fetches: number; bytes: number } }>(GATEWAY, "GET", "/api/localview/usage"),
     fetch: (url: string, country: string, key?: string | null) => request<LocalViewResult>(GATEWAY, "POST", "/api/localview/fetch", { body: { url, country }, token: key ?? null }),
   },
