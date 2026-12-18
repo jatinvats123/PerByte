@@ -305,6 +305,8 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
     if (!p) return c.text("This preview has expired. Fetch the page again.", 404);
     c.header("Content-Type", p.contentType);
     c.header("Content-Security-Policy", "default-src 'none'; img-src https: data:; style-src https: 'unsafe-inline'; font-src https: data:; media-src https:; sandbox; frame-ancestors 'self'");
+    c.header("Cross-Origin-Embedder-Policy", "credentialless");
+    c.header("Cross-Origin-Resource-Policy", "same-origin");
     c.header("X-Frame-Options", "SAMEORIGIN");
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Referrer-Policy", "no-referrer");

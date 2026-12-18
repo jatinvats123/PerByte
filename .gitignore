@@ -9,3 +9,4 @@ data/
 .env
 apps/sharer-extension/e2e/smoke-popup.png
 apps/sharer-extension/e2e/live-popup.png
+apps/web/public/wallet/
