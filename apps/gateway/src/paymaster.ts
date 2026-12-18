@@ -22,6 +22,12 @@ export interface PaymasterOptions {
   paymentTimeoutMs?: number;
   /** How often queued invoices are re-checked against traffic. */
   recheckMs?: number;
+  /**
+   * Tick payments in flight at once per sharer. Payments to one sharer share one channel: sent
+   * together (the prepaid ticks on reconnect) they queue on its commitment rounds and each takes
+   * 3–5 s, so one at a time settles every tick sooner and no slower overall.
+   */
+  maxInflightPerSharer?: number;
 }
 
 interface Pending {
@@ -54,10 +60,15 @@ export class Paymaster {
   private readonly timer: NodeJS.Timeout;
   private readonly maxFee: bigint;
   private readonly timeoutMs: number;
+  private readonly maxInflight: number;
+  /** Tick payments in flight per session. */
+  private readonly busy = new Map<string, number>();
 
   constructor(private readonly node: PayerNode, private readonly db: Db, private readonly log: Logger, opts: PaymasterOptions = {}) {
     this.maxFee = opts.maxFeePerTick ?? 100_000n;
     this.timeoutMs = opts.paymentTimeoutMs ?? 30_000;
+    this.maxInflight = Math.max(1, opts.maxInflightPerSharer ?? 1);
+    void this.reconcile();
     this.timer = setInterval(() => this.recheckAll(), opts.recheckMs ?? 50);
     this.timer.unref();
   }
@@ -71,6 +82,11 @@ export class Paymaster {
     session.on("invoice", (inv) => void this.onInvoice(session, { ...inv, receivedAt: Date.now(), attempts: 0, notBefore: 0 }));
     session.on("closed", () => {
       this.sessions.delete(session.id);
+      // A tick waiting for a retry is never sent once its session is gone: record it as failed
+      // rather than leaving it "sending" forever.
+      for (const p of this.queues.get(session.id) ?? []) {
+        if (p.attempts > 0) this.db.prepare("UPDATE payouts SET status = 'failed', error = COALESCE(error, '') || ' (sharer disconnected before a retry)', settled_at = ? WHERE payment_hash = ? AND status = 'sending'").run(Date.now(), p.paymentHash);
+      }
       this.queues.delete(session.id);
     });
   }
@@ -85,6 +101,27 @@ export class Paymaster {
    * last hop to the hub, which routes over its own channel, so that stale history never applies.
    */
   private readonly viaTrampoline = new Set<string>();
+
+  /**
+   * Settles payouts left "sending" by an earlier run (a restart mid-payment): asks the node how each
+   * one ended. Unknown or unfinished payments are recorded as failed; the sharer re-invoices.
+   */
+  private async reconcile() {
+    const stuck = this.db.prepare("SELECT payment_hash FROM payouts WHERE status = 'sending' AND created_at < ?").all(Date.now() - this.timeoutMs) as { payment_hash: string }[];
+    for (const { payment_hash } of stuck) {
+      let r: PaymentResult | null = null;
+      try { r = await this.node.getPayment(payment_hash as Hash256); } catch { /* unknown to the node */ }
+      if (this.closing) return;
+      if (r?.status === "Success") {
+        this.db.prepare("UPDATE payouts SET status = 'success', fee = ?, preimage = COALESCE(preimage, ?), settled_at = ? WHERE payment_hash = ? AND status = 'sending'")
+          .run(hexToBigInt(r.fee).toString(), r.payment_preimage ?? null, Date.now(), payment_hash);
+      } else if (r?.status !== "Inflight" && r?.status !== "Created") {
+        this.db.prepare("UPDATE payouts SET status = 'failed', error = ?, settled_at = ? WHERE payment_hash = ? AND status = 'sending'")
+          .run(String(r?.failed_error ?? "not sent before the gateway restarted").slice(0, 500), Date.now(), payment_hash);
+      }
+    }
+    if (stuck.length) this.log.info({ count: stuck.length }, "reconciled payouts left sending by an earlier run");
+  }
 
   private async onInvoice(session: SharerSession, p: Pending) {
     if (this.closing) return;
@@ -125,14 +162,21 @@ export class Paymaster {
         this.refuse(session, p, verdict.reason, false);
         continue;
       }
+      if ((this.busy.get(session.id) ?? 0) >= this.maxInflight) return;
       q.splice(i, 1);
       session.guard.recordPaid(p.seq);
+      this.busy.set(session.id, (this.busy.get(session.id) ?? 0) + 1);
       const job = this.pay(session, p).catch((err) => {
         // Only reachable if the database went away mid-payment (shutdown past the grace period).
         this.log.error({ err, session: session.id, seq: p.seq, paymentHash: p.paymentHash }, "could not record tick payment outcome");
       });
       this.inflight.add(job);
-      void job.finally(() => this.inflight.delete(job));
+      void job.finally(() => {
+        this.inflight.delete(job);
+        const n = (this.busy.get(session.id) ?? 1) - 1;
+        if (n > 0) this.busy.set(session.id, n); else this.busy.delete(session.id);
+        this.drain(session);
+      });
     }
   }
 
