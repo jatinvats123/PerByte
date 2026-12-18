@@ -41,6 +41,33 @@ export class LocalViewError extends Error {
   }
 }
 
+export interface LocalViewReceipt {
+  paymentHash: string;
+  preimage: string | null;
+  amount: string;
+  fee: string | null;
+  latencyMs: number | null;
+  settledAt: number | null;
+}
+
+export interface LocalViewShowcase {
+  id: string;
+  recordedAt: number;
+  country: string;
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  preview: { path: string; rawPath: string } | null;
+  bytes: number;
+  timing: { firstByteMs: number; totalMs: number };
+  exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
+  sharer: string;
+  facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
+  legs: LocalViewLeg[];
+  receipts: LocalViewReceipt[];
+}
+
 export interface LocalViewResult {
   id: string;
   url: string;
@@ -58,7 +85,7 @@ export interface LocalViewResult {
   sharer: string;
   facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
   billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
-  payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
+  payments: { paymentHash: string; preimage: string | null; amount: string; fee: string | null; latencyMs: number | null }[];
   /** False when every sharer dropped before the end (the body is what arrived). */
   complete: boolean;
   /** One entry per sharer that worked on this fetch; more than one means a failover happened. */
@@ -77,6 +104,8 @@ export interface LocalViewLeg {
 }
 
 const MAX_LEGS = 3;
+export const MAX_SHOWCASE_HTML_BYTES = MIB;
+const MAX_SHOWCASE_PER_COUNTRY = 3;
 const FINISHED = new Set(["fetched", "size limit reached", "destination closed", "LocalView timeout"]);
 const FETCH_DEADLINE_MS = 45_000;
 const short = (k: string) => k.slice(0, 10) + "…" + k.slice(-6);
@@ -125,15 +154,69 @@ export class LocalView {
     for (const [k, v] of this.previews) if (v.at < cutoff || this.previews.size > PREVIEW_MAX) this.previews.delete(k);
   }
 
+  /** Drops in-memory previews (used by tests to verify persisted showcase previews survive eviction). */
+  clearPreviews() {
+    this.previews.clear();
+  }
+
   /** A stored page, ready to serve in a sandboxed frame (or as plain text with raw). */
   preview(id: string, raw: boolean): { body: string; contentType: string } | null {
-    const p = this.previews.get(id);
-    if (!p || Date.now() - p.at > PREVIEW_TTL_MS) return null;
+    const mem = this.previews.get(id);
+    const p = mem && Date.now() - mem.at <= PREVIEW_TTL_MS ? mem : this.repo.showcasePreview(id);
+    if (!p) return null;
     if (raw || !/html/i.test(p.contentType)) return { body: p.html, contentType: "text/plain; charset=utf-8" };
     // Relative links and images resolve against the real page; nothing is sent as referrer.
     const base = `<meta charset="utf-8"><base href="${p.finalUrl.replace(/"/g, "&quot;")}"><meta name="referrer" content="no-referrer">`;
     const html = /<head[^>]*>/i.test(p.html) ? p.html.replace(/<head[^>]*>/i, (m) => m + base) : base + p.html;
     return { body: html, contentType: "text/html; charset=utf-8" };
+  }
+
+  /** Saved showcase fetches (newest 3 per country), without HTML, backfilling any late preimages. */
+  recent(): LocalViewShowcase[] {
+    const rows = this.repo.recentShowcase();
+    const parsed = rows.map((row) => ({
+      row,
+      facts: JSON.parse(row.facts) as LocalViewResult["facts"],
+      legs: JSON.parse(row.legs) as LocalViewLeg[],
+      receipts: JSON.parse(row.receipts) as LocalViewReceipt[],
+    }));
+    const missing = [...new Set(parsed.flatMap((x) => x.receipts.filter((p) => !p.preimage).map((p) => p.paymentHash)))];
+    const filled = this.repo.preimagesFor(missing);
+    return parsed.map(({ row: r, facts, legs, receipts }) => {
+      let updated = false;
+      const nextReceipts = receipts.map((p) => {
+        if (!p.preimage && filled.has(p.paymentHash)) {
+          updated = true;
+          return { ...p, preimage: filled.get(p.paymentHash)! };
+        }
+        return p;
+      });
+      if (updated) this.repo.updateShowcaseReceipts(r.id, JSON.stringify(nextReceipts));
+      return {
+        id: r.id,
+        recordedAt: r.created_at,
+        country: r.country,
+        url: r.url,
+        finalUrl: r.final_url,
+        status: r.status,
+        contentType: r.content_type,
+        preview: r.has_html ? { path: `/api/localview/view/${r.id}`, rawPath: `/api/localview/view/${r.id}?raw=1` } : null,
+        bytes: r.bytes,
+        timing: { firstByteMs: r.first_byte_ms, totalMs: r.total_ms },
+        exit: {
+          country: r.exit_country,
+          network: r.exit_network,
+          city: r.exit_city,
+          ip: r.exit_ip,
+          verified: r.exit_verified,
+          client: r.client,
+        },
+        sharer: r.sharer,
+        facts,
+        legs,
+        receipts: nextReceipts,
+      };
+    });
   }
 
   /** Countries LocalView can fetch from right now, with the networks behind them. */
@@ -270,15 +353,19 @@ export class LocalView {
     }
     const totalMs = Date.now() - started;
 
-    // Let the last tick's payment land so the answer can show it.
+    // Let the last tick's payment (and its preimage) land so the answer and showcase can show it.
     const deadline = Date.now() + this.opts.settleWaitMs;
     const lastLegBytes = legs[legs.length - 1]?.bytes ?? size;
-    let payments = this.repo.payoutsSince(session.id, started - 1_000);
-    while (Date.now() < deadline && payments.length < Math.ceil(lastLegBytes / MIB)) {
+    const wantPayments = Math.ceil(lastLegBytes / MIB);
+    const readPayments = () =>
+      failover
+        ? [...new Set(legSessions)].flatMap((sid) => this.repo.payoutsSince(sid, started - 1_000))
+        : this.repo.payoutsSince(session.id, started - 1_000);
+    let payments = readPayments();
+    while (Date.now() < deadline && (payments.length < wantPayments || payments.some((p) => !p.preimage))) {
       await new Promise((r) => setTimeout(r, 100));
-      payments = this.repo.payoutsSince(session.id, started - 1_000);
+      payments = readPayments();
     }
-    if (failover) payments = [...new Set(legSessions)].flatMap((sid) => this.repo.payoutsSince(sid, started - 1_000));
 
     const cost = costForBytes(size, this.opts.buyerPricePerMiB);
     const earned = costForBytes(size, this.opts.sharerPricePerMiB);
@@ -287,6 +374,56 @@ export class LocalView {
     const isText = /^(text\/|application\/(xhtml\+xml|json|xml))/i.test(head.contentType);
     const body = isText ? buf.toString("utf8") : null;
     if (body !== null) this.keepPreview(id, { at: Date.now(), html: body, finalUrl: head.finalUrl, contentType: head.contentType });
+
+    const exit = {
+      country: session.exit?.country ?? null,
+      network: networkName(session.exit?.org ?? null),
+      city: session.exit?.city ?? null,
+      ip: maskIp(session.exit?.ip ?? session.info.remoteIp),
+      verified: session.exit?.verified ?? false,
+      client: session.info.client,
+    };
+    const sharerShort = short(session.pubkey);
+    const facts = body ? pageFacts(body, head.headers["content-language"]) : { title: null, lang: null, prices: [], currency: null };
+    const receipts: LocalViewReceipt[] = payments.map((p) => ({
+      paymentHash: p.payment_hash,
+      preimage: p.preimage ?? null,
+      amount: p.amount,
+      fee: p.fee,
+      latencyMs: p.latency_ms,
+      settledAt: p.settled_at,
+    }));
+
+    // Privacy rule: save only complete sandbox fetches to hosts on the free sandbox list.
+    // Never store or publish buyer URLs, unmasked exit IPs, or buyer identities.
+    const inSandboxHosts = this.opts.sandboxHosts.some((p) => matchesPattern(checked.host, p));
+    if (complete && sandbox && inSandboxHosts) {
+      const html = body !== null && Buffer.byteLength(body, "utf8") <= MAX_SHOWCASE_HTML_BYTES ? body : null;
+      this.repo.saveShowcase({
+        id,
+        createdAt: Date.now(),
+        country,
+        url,
+        finalUrl: head.finalUrl,
+        exitCountry: exit.country,
+        exitNetwork: exit.network,
+        exitCity: exit.city,
+        exitIp: exit.ip,
+        exitVerified: exit.verified,
+        sharer: sharerShort,
+        client: exit.client,
+        status: head.status,
+        bytes: size,
+        firstByteMs: firstByteMs ?? totalMs,
+        totalMs,
+        facts: JSON.stringify(facts),
+        legs: JSON.stringify(legs),
+        receipts: JSON.stringify(receipts),
+        contentType: head.contentType,
+        html,
+      }, MAX_SHOWCASE_PER_COUNTRY);
+    }
+
     this.log.info({ id, country, host: checked.host, bytes: size, ms: totalMs, sandbox, legs: legs.length }, "localview fetch");
 
     return {
@@ -301,18 +438,11 @@ export class LocalView {
       truncated: size >= this.opts.maxBytes,
       bytes: size,
       timing: { firstByteMs: firstByteMs ?? totalMs, totalMs },
-      exit: {
-        country: session.exit?.country ?? null,
-        network: networkName(session.exit?.org ?? null),
-        city: session.exit?.city ?? null,
-        ip: maskIp(session.exit?.ip ?? session.info.remoteIp),
-        verified: session.exit?.verified ?? false,
-        client: session.info.client,
-      },
-      sharer: short(session.pubkey),
-      facts: body ? pageFacts(body, head.headers["content-language"]) : { title: null, lang: null, prices: [], currency: null },
+      exit,
+      sharer: sharerShort,
+      facts,
       billing: { mode: sandbox ? "sandbox" : "buyer", costShannons: cost.toString(), sharerEarnedShannons: earned.toString(), pricePerMiB: this.opts.buyerPricePerMiB.toString() },
-      payments: payments.map((p) => ({ paymentHash: p.payment_hash, amount: p.amount, fee: p.fee, latencyMs: p.latency_ms })),
+      payments: receipts.map((p) => ({ paymentHash: p.paymentHash, preimage: p.preimage, amount: p.amount, fee: p.fee, latencyMs: p.latencyMs })),
       complete,
       legs,
     };

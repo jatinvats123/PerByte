@@ -137,6 +137,7 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
     return c.json({
       sharersOnline: sessions.length,
       sharersAvailable: sessions.filter((s) => !s.paused).length,
+      lastSeenAt: sessions.length > 0 ? Date.now() : repo.lastSharerSeenAt(),
       byCountry,
       pricing: {
         sharerPerMiB: config.pricing.sharerPricePerMiB.toString(),
@@ -271,6 +272,10 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
   app.get("/api/localview/countries", (c) => {
     if (!localview) return c.json({ error: "not_enabled" }, 404);
     return c.json({ countries: localview.countries(), pricePerMiB: config.pricing.buyerPricePerMiB.toString(), maxBytes: config.localview.maxBytes });
+  });
+  app.get("/api/localview/recent", (c) => {
+    if (!localview) return c.json({ error: "not_enabled" }, 404);
+    return c.json({ fetches: localview.recent() });
   });
   app.post("/api/localview/fetch", async (c) => {
     if (!localview) return c.json({ error: "not_enabled" }, 404);

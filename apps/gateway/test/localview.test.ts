@@ -8,7 +8,7 @@ import type { IncomingMessage } from "node:http";
 import pino from "pino";
 import WebSocket from "ws";
 import type { Channel, FiberClient } from "@perbyte/fiber";
-import { MIB, PROTOCOL_VERSION, checkFetchUrl, encodeData, encodeMessage, parseGatewayMessage } from "@perbyte/protocol";
+import { MIB, PROTOCOL_VERSION, checkFetchUrl, encodeData, encodeMessage, parseGatewayMessage, preimageMatches } from "@perbyte/protocol";
 import { loadConfig } from "../src/config.ts";
 import { startGateway, type Gateway } from "../src/gateway.ts";
 import { pageFacts } from "../src/localview.ts";
@@ -323,4 +323,137 @@ test("a desktop agent never gets fetch jobs it did not announce, and browser sha
   assert.equal(gw.tunnels.pick("market_research", "NG", "connect"), s);
   s.info.capabilities = ["fetch"];
   assert.equal(gw.tunnels.pick("market_research", "NG", "connect"), null);
+});
+
+test("LocalView showcase saves complete sandbox fetches with preimages, serves previews after memory eviction, and keeps 3 per country", async () => {
+  const { call, gw } = await setup({
+    geo: fakeGeo("IN", "AS24560 Bharti Airtel Ltd."),
+    fetcher: staticFetcher(PAGE()),
+    env: { PERBYTE_SANDBOX_FETCHES_PER_DAY: "10" },
+  });
+
+  // Fetch 4 distinct sandbox URLs for IN: only the newest 3 should remain in the showcase.
+  const urls = [
+    "https://www.wikipedia.org/wiki/One",
+    "https://www.wikipedia.org/wiki/Two",
+    "https://www.wikipedia.org/wiki/Three",
+    "https://www.wikipedia.org/wiki/Four",
+  ];
+  const ids: string[] = [];
+  for (const url of urls) {
+    const r = await call("POST", "/api/localview/fetch", { url, country: "IN" });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    ids.push(r.json.id);
+    await new Promise((res) => setTimeout(res, 15));
+  }
+
+  const recent = await call("GET", "/api/localview/recent");
+  assert.equal(recent.status, 200);
+  assert.equal(recent.json.fetches.length, 3, "only the 3 newest fetches per country are kept");
+  assert.deepEqual(
+    recent.json.fetches.map((f: { url: string }) => f.url),
+    [urls[3], urls[2], urls[1]],
+    "ordered newest first",
+  );
+
+  const latest = recent.json.fetches[0];
+  assert.equal(latest.id, ids[3]);
+  assert.equal(latest.country, "IN");
+  assert.equal(latest.exit.network, "Bharti Airtel Ltd.");
+  assert.equal("html" in latest, false, "recent API omits raw HTML");
+  assert.ok(latest.preview?.path === `/api/localview/view/${ids[3]}`);
+  assert.ok(latest.receipts.length >= 1, "at least one Fiber receipt stored");
+  for (const rc of latest.receipts) {
+    assert.ok(rc.preimage, "receipt carries a preimage");
+    assert.equal(preimageMatches(rc.preimage, rc.paymentHash), true, "sha256(preimage) == paymentHash");
+  }
+
+  // Simulate restart / memory eviction: preview must still be served from SQLite with identical CSP.
+  gw.localview.clearPreviews();
+  const view = await fetch(`http://127.0.0.1:${gw.apiPort}${latest.preview.path}`);
+  assert.equal(view.status, 200);
+  assert.match(view.headers.get("content-security-policy") ?? "", /sandbox/);
+  assert.match(view.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  assert.equal(view.headers.get("x-frame-options"), "SAMEORIGIN");
+  assert.equal(view.headers.get("referrer-policy"), "no-referrer");
+  const html = await view.text();
+  assert.match(html, /<base href="https:\/\/www\.wikipedia\.org\/wiki\/Four">/);
+  const raw = await fetch(`http://127.0.0.1:${gw.apiPort}${latest.preview.rawPath}`);
+  assert.equal(raw.status, 200);
+  assert.match(raw.headers.get("content-type") ?? "", /text\/plain/);
+});
+
+test("LocalView showcase enforces privacy, ignores partial/failed fetches, and skips HTML over 1 MiB", async () => {
+  // 1. Oversized (> 1 MiB) sandbox HTML: row saved with receipts, but html is left null.
+  const oversized = PAGE("x".repeat(MIB + 4096));
+  const { call, gw, fiber } = await setup({
+    geo: fakeGeo("NG", "AS29465 MTN Nigeria"),
+    fetcher: staticFetcher(oversized),
+    env: { PERBYTE_SANDBOX_FETCHES_PER_DAY: "10" },
+  });
+  const bigRes = await call("POST", "/api/localview/fetch", { url: "https://www.netflix.com/", country: "NG" });
+  assert.equal(bigRes.status, 200);
+  const recentBig = await call("GET", "/api/localview/recent");
+  assert.equal(recentBig.json.fetches.length, 1);
+  assert.equal(recentBig.json.fetches[0].preview, null, "HTML over 1 MiB is not stored");
+  gw.localview.clearPreviews();
+  const expired = await fetch(`http://127.0.0.1:${gw.apiPort}/api/localview/view/${bigRes.json.id}`);
+  assert.equal(expired.status, 404, "oversized page has no persisted preview");
+
+  // 2. Buyer-key fetch to a non-sandbox host is never saved to the showcase.
+  const signup = await call("POST", "/api/buyers", {
+    company: "Private Co", website: "https://private.example", contactName: "Buyer", contactEmail: "b@private.example",
+    country: "SG", category: "price_monitoring", useCase: "Checking private competitor catalog pricing.", patterns: ["secret.private.example"],
+  });
+  const key = (await call("POST", `/api/admin/buyers/${signup.json.id}/review`, { status: "approved" }, ADMIN)).json.apiKey as string;
+  const topup = await call("POST", "/api/buyer/topups", { amount: String(100n * 100_000_000n) }, key);
+  fiber.payExternal(topup.json.invoice);
+  await until(async () => (await call("GET", "/api/buyer/me", undefined, key)).json.balance !== "0", "top-up credited");
+  const buyerFetch = await call("POST", "/api/localview/fetch", { url: "https://secret.private.example/prices", country: "NG" }, key);
+  assert.equal(buyerFetch.status, 200);
+  const recentAfterBuyer = await call("GET", "/api/localview/recent");
+  assert.equal(recentAfterBuyer.json.fetches.length, 1, "buyer fetch not added to showcase");
+  assert.ok(!JSON.stringify(recentAfterBuyer.json).includes("secret.private.example"));
+
+  // 3. Partial and failed fetches are never saved.
+  const partialFetcher: Fetcher = async (url) => {
+    async function* gen() {
+      yield Buffer.from("<!doctype html><html><body>half");
+      throw new Error("upstream reset");
+    }
+    return { status: 200, finalUrl: url, contentType: "text/html", headers: { "content-length": "50000" }, body: Readable.from(gen()) as unknown as IncomingMessage };
+  };
+  const failingFetcher: Fetcher = async () => { throw new Error("connection refused"); };
+
+  const partialEnv = await setup({ geo: fakeGeo("DE", "AS3320 Telekom"), fetcher: partialFetcher });
+  const pRes = await partialEnv.call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "DE" });
+  assert.equal(pRes.status, 200);
+  assert.equal(pRes.json.complete, false);
+  assert.equal((await partialEnv.call("GET", "/api/localview/recent")).json.fetches.length, 0, "partial fetch not saved");
+
+  const failEnv = await setup({ geo: fakeGeo("DE", "AS3320 Telekom"), fetcher: failingFetcher });
+  const fRes = await failEnv.call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "DE" });
+  assert.equal(fRes.status, 502);
+  assert.equal((await failEnv.call("GET", "/api/localview/recent")).json.fetches.length, 0, "failed fetch not saved");
+});
+
+test("GET /api/network returns lastSeenAt (now while online, latest session ended_at once offline)", async () => {
+  const empty = await setup({ agent: false });
+  assert.equal((await empty.call("GET", "/api/network")).json.lastSeenAt, null, "null before any sharer has connected");
+
+  const { call, gw, tunnel } = await setup({ fetcher: staticFetcher(PAGE()) });
+  const beforeOnline = Date.now();
+  const liveNet = await call("GET", "/api/network");
+  assert.equal(liveNet.status, 200);
+  assert.equal(liveNet.json.sharersOnline, 1);
+  assert.ok(typeof liveNet.json.lastSeenAt === "number" && liveNet.json.lastSeenAt >= beforeOnline - 50, "lastSeenAt is now while online");
+
+  tunnel!.stop();
+  await until(() => gw.tunnels.list().length === 0, "sharer disconnected");
+  const afterOffline = Date.now();
+  const offlineNet = await call("GET", "/api/network");
+  assert.equal(offlineNet.json.sharersOnline, 0);
+  const row = gw.db.prepare("SELECT MAX(ended_at) AS t FROM sessions").get() as { t: number };
+  assert.equal(offlineNet.json.lastSeenAt, row.t, "lastSeenAt equals latest sessions.ended_at when offline");
+  assert.ok(offlineNet.json.lastSeenAt <= afterOffline);
 });
