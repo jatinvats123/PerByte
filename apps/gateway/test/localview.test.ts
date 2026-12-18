@@ -457,3 +457,59 @@ test("GET /api/network returns lastSeenAt (now while online, latest session ende
   assert.equal(offlineNet.json.lastSeenAt, row.t, "lastSeenAt equals latest sessions.ended_at when offline");
   assert.ok(offlineNet.json.lastSeenAt <= afterOffline);
 });
+
+test("LocalView showcase backfills late preimages, keeps 3 rows independently per country, and never stores buyer-key fetches even on sandbox hosts", async () => {
+  const { call, gw, fiber } = await setup({
+    geo: fakeGeo("IN", "AS24560 Bharti Airtel Ltd."),
+    fetcher: staticFetcher(PAGE()),
+    env: { PERBYTE_SANDBOX_FETCHES_PER_DAY: "20" },
+  });
+
+  // Fetch once in IN, then simulate a receipt whose preimage arrived after the fetch saved.
+  const first = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/wiki/Backfill", country: "IN" });
+  assert.equal(first.status, 200);
+  const stored = gw.repo.recentShowcase()[0]!;
+  const parsed = JSON.parse(stored.receipts) as { paymentHash: string; preimage: string | null; amount: string; fee: string | null; latencyMs: number | null; settledAt: number | null }[];
+  assert.ok(parsed.length >= 1);
+  const originalPreimage = parsed[0]!.preimage!;
+  assert.ok(originalPreimage);
+  // Wipe preimage in showcase JSON only (payouts table still has it, like after ReceiptBook.backfill()).
+  gw.repo.updateShowcaseReceipts(stored.id, JSON.stringify(parsed.map((r) => ({ ...r, preimage: null }))));
+  const refilled = await call("GET", "/api/localview/recent");
+  assert.equal(refilled.json.fetches[0].receipts[0].preimage, originalPreimage, "recent API backfills missing preimage from payouts");
+  assert.equal(preimageMatches(refilled.json.fetches[0].receipts[0].preimage, parsed[0]!.paymentHash), true);
+  // Persisted back into localview_showcase so subsequent reads don't miss it.
+  const persisted = JSON.parse(gw.repo.recentShowcase()[0]!.receipts) as { preimage: string | null }[];
+  assert.equal(persisted[0]!.preimage, originalPreimage);
+
+  // Buyer-key fetch even to a sandbox-listed host (e.g. with private buyer path) must not be saved.
+  const signup = await call("POST", "/api/buyers", {
+    company: "Buyer Co", website: "https://buyer.example", contactName: "Buyer", contactEmail: "b@buyer.example",
+    country: "SG", category: "market_research", useCase: "Researching public pages with an approved buyer key.", patterns: ["www.wikipedia.org"],
+  });
+  const key = (await call("POST", `/api/admin/buyers/${signup.json.id}/review`, { status: "approved" }, ADMIN)).json.apiKey as string;
+  const topup = await call("POST", "/api/buyer/topups", { amount: String(100n * 100_000_000n) }, key);
+  fiber.payExternal(topup.json.invoice);
+  await until(async () => (await call("GET", "/api/buyer/me", undefined, key)).json.balance !== "0", "top-up credited");
+  const bf = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/wiki/BuyerSecretQuery", country: "IN" }, key);
+  assert.equal(bf.status, 200);
+  const afterBuyer = await call("GET", "/api/localview/recent");
+  assert.equal(afterBuyer.json.fetches.length, 1);
+  assert.ok(!JSON.stringify(afterBuyer.json).includes("BuyerSecretQuery"));
+
+  // Multi-country retention: saving 4 rows for DE leaves IN's row intact and keeps 3 for DE.
+  for (let i = 1; i <= 4; i++) {
+    gw.repo.saveShowcase({
+      id: `lv_de_${i}`, createdAt: Date.now() + i, country: "DE", url: `https://www.netflix.com/${i}`, finalUrl: `https://www.netflix.com/de/${i}`,
+      exitCountry: "DE", exitNetwork: "Deutsche Telekom", exitCity: "Berlin", exitIp: "203.0.113.x", exitVerified: true,
+      sharer: "02abcd…1234", client: "browser", status: 200, bytes: 1024, firstByteMs: 120, totalMs: 300,
+      facts: JSON.stringify({ title: `DE ${i}`, lang: "de", prices: ["€4.99"], currency: "EUR" }),
+      legs: "[]", receipts: "[]", contentType: "text/html", html: "<html><body>DE</body></html>",
+    });
+  }
+  const multi = await call("GET", "/api/localview/recent");
+  const byCountry = new Map<string, number>();
+  for (const f of multi.json.fetches as { country: string }[]) byCountry.set(f.country, (byCountry.get(f.country) ?? 0) + 1);
+  assert.equal(byCountry.get("IN"), 1, "IN showcase row preserved");
+  assert.equal(byCountry.get("DE"), 3, "DE trimmed to newest 3 rows");
+});
