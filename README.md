@@ -215,6 +215,9 @@ This trusts neither the gateway nor this repo. It checks that:
 - [Browser sharer and LocalView](docs/browser-sharer-and-localview.md): fetch jobs, zero-setup liquidity, sharer-side safety, live testnet results
 - [The pilot](docs/pilot.md): reliability scoring, failover, hypotheses and their live results
 - [Receipts and rulebooks on CKB](docs/receipts-and-rulebooks.md): cell layouts, Merkle receipts, public API, verification
+- [docs/TECHNICAL.md](docs/TECHNICAL.md): architecture and the per-MiB money loop
+- [NOT-VERIFIED.md](NOT-VERIFIED.md): what is real, limited or unproven
+- [evidence/](evidence): on-chain transactions and live runs
 
 ## Known limits
 
