@@ -44,6 +44,35 @@ const Env = z.object({
   PERBYTE_HUB_ADDR: z.string().transform(normalizePeerAddr).pipe(z.string().regex(PEER_ADDR_RE, "expected /ip4/<host>/tcp/<port>/p2p/<peer id>")).optional(),
   /** Hub address sharers' nodes connect to (public), shown on the website's setup steps. */
   PERBYTE_PUBLIC_HUB_ADDR: z.string().transform(normalizePeerAddr).pipe(z.string().regex(PEER_ADDR_RE, "expected /ip4/<host>/tcp/<port>/p2p/<peer id>")).optional(),
+  /**
+   * The hub's fnn RPC (on the internal network). When set, the gateway has the hub open a payment
+   * channel to every browser sharer that connects (see liquidity.ts).
+   */
+  PERBYTE_HUB_RPC: z.string().url().optional(),
+  /** Hub's browser-reachable address, e.g. /dns4/fiber.example.com/tcp/443/wss/p2p/Qm... */
+  PERBYTE_HUB_WSS_ADDR: z.string().max(300).optional(),
+  /** CKB the hub puts into each browser sharer's channel. */
+  PERBYTE_CHANNEL_FUNDING_CKB: z.coerce.number().int().min(100).max(100_000).default(500),
+  /** Hub forwarding fee on sharer payouts, parts per million (the operator's cut on top of the spread). */
+  PERBYTE_HUB_FEE_PPM: z.coerce.number().int().min(0).max(100_000).default(1000),
+  /** Private key file of the testnet wallet that sponsors new sharers' channel deposits. */
+  PERBYTE_SPONSOR_KEY_FILE: z.string().optional(),
+  PERBYTE_SPONSOR_CKB: z.coerce.number().int().min(0).max(1000).default(200),
+  PERBYTE_SPONSOR_DAILY_CAP: z.coerce.number().int().min(0).max(1000).default(20),
+  /** CKB node RPC used for sponsorship transactions; defaults to CCC's public testnet endpoint. */
+  PERBYTE_CKB_RPC: z.string().url().optional(),
+  /** Reads X-Forwarded-For on the tunnel (set when a reverse proxy sits in front of the gateway). */
+  PERBYTE_TRUST_PROXY: z.enum(["0", "1", "true", "false"]).default("0"),
+  /**
+   * IP lookup used to verify each sharer's real exit country and network. {ip} is replaced.
+   * Any ipinfo.io-compatible JSON endpoint works. Empty turns verification off.
+   */
+  PERBYTE_GEOIP_URL: z.string().default("https://ipinfo.io/{ip}/json"),
+  /** LocalView free sandbox: fetches and bytes per visitor per day (paid by the operator). */
+  PERBYTE_SANDBOX_FETCHES_PER_DAY: z.coerce.number().int().min(0).max(10_000).default(30),
+  PERBYTE_SANDBOX_BYTES_PER_DAY: z.coerce.number().int().min(0).default(40 * 1024 * 1024),
+  /** Most bytes one LocalView page fetch may return. */
+  PERBYTE_LOCALVIEW_MAX_BYTES: z.coerce.number().int().min(64 * 1024).max(16 * 1024 * 1024).default(4 * 1024 * 1024),
   PERBYTE_LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error"]).default("info"),
 });
 
@@ -88,7 +117,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       currency: e.PERBYTE_FIBER_CURRENCY,
     },
     adminToken: e.PERBYTE_ADMIN_TOKEN ?? null,
-    hub: { addr: e.PERBYTE_HUB_ADDR ?? null, publicAddr: e.PERBYTE_PUBLIC_HUB_ADDR ?? null },
+    hub: { addr: e.PERBYTE_HUB_ADDR ?? null, publicAddr: e.PERBYTE_PUBLIC_HUB_ADDR ?? null, rpc: e.PERBYTE_HUB_RPC ?? null, wssAddr: e.PERBYTE_HUB_WSS_ADDR ?? null },
+    liquidity: {
+      fundingShannons: BigInt(e.PERBYTE_CHANNEL_FUNDING_CKB) * 100_000_000n,
+      feePpm: e.PERBYTE_HUB_FEE_PPM,
+      sponsorKeyFile: e.PERBYTE_SPONSOR_KEY_FILE ?? null,
+      sponsorShannons: BigInt(e.PERBYTE_SPONSOR_CKB) * 100_000_000n,
+      sponsorDailyCap: e.PERBYTE_SPONSOR_DAILY_CAP,
+      ckbRpc: e.PERBYTE_CKB_RPC ?? null,
+    },
+    trustProxy: e.PERBYTE_TRUST_PROXY === "1" || e.PERBYTE_TRUST_PROXY === "true",
+    geoipUrl: e.PERBYTE_GEOIP_URL.trim() || null,
+    localview: {
+      sandboxFetchesPerDay: e.PERBYTE_SANDBOX_FETCHES_PER_DAY,
+      sandboxBytesPerDay: e.PERBYTE_SANDBOX_BYTES_PER_DAY,
+      maxBytes: e.PERBYTE_LOCALVIEW_MAX_BYTES,
+    },
     logLevel: e.PERBYTE_LOG_LEVEL,
   };
 }

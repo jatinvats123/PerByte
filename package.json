@@ -16,7 +16,7 @@
     "gateway": "npm run start -w @perbyte/gateway",
     "sharer": "npm run start -w @perbyte/sharer-agent",
     "web": "npm run dev -w @perbyte/web",
-    "typecheck": "tsc -p tsconfig.json && tsc -p apps/web",
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/web && tsc -p apps/sharer-extension",
     "test": "node --import tsx --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
     "dev:buyer": "tsx scripts/dev-buyer.ts",
     "dev:pay": "tsx scripts/pay-invoice.ts",

@@ -1,0 +1,20 @@
+{
+  "name": "@perbyte/sharer-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "PerByte browser sharer: share bandwidth from Chrome and get paid per MiB into a Fiber node that runs inside the extension.",
+  "scripts": {
+    "build": "node build.mjs",
+    "e2e": "node e2e/run.mjs"
+  },
+  "dependencies": {
+    "@ckb-ccc/core": "1.25.0",
+    "@nervosnetwork/fiber-js": "0.10.1"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.28.2",
+    "puppeteer-core": "^26.3.0"
+  }
+}

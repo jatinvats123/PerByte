@@ -25,7 +25,9 @@ if (config.hub.addr) {
   hubTimer.unref();
 }
 
-const gw = await startGateway(config, fiber, log);
+// With the hub's RPC configured, the gateway opens channels to browser sharers as they connect.
+const hub = config.hub.rpc ? new FiberClient({ url: config.hub.rpc, name: "hub-node", timeoutMs: 30_000 }) : undefined;
+const gw = await startGateway(config, fiber, log, { hub });
 log.info(`API + sharer tunnel on http://${config.api.host}:${gw.apiPort} (ws /tunnel)`);
 log.info(`buyer proxy on ${config.proxy.host}:${gw.proxyPort}`);
 

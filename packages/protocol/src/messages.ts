@@ -8,6 +8,9 @@
 //   both   → close        (stream finished or refused)
 //   agent  → invoice      (Fiber invoice for tick `seq`)   gateway pays it → paid
 //   agent  → state        (paused/resumed + reason, counters) so the gateway stops routing
+//   gateway→ fetch        (buyer wants one public https URL fetched)  agent → fetch_head | open_failed,
+//                          then the body as DATA frames on the same stream id, then close
+//   gateway→ liquidity    (progress of the payment channel the hub opens for this sharer)
 import { z } from "zod";
 
 export const PROTOCOL_VERSION = 1;
@@ -61,6 +64,24 @@ export const PaymentTerms = z.object({
 });
 export type PaymentTerms = z.infer<typeof PaymentTerms>;
 
+/**
+ * What a sharer can relay. "connect": raw TCP tunnels (HTTP CONNECT), only a desktop agent can do this.
+ * "fetch": single HTTPS requests the sharer makes itself, which is all a browser extension can do.
+ */
+export const Capability = z.enum(["connect", "fetch"]);
+export type Capability = z.infer<typeof Capability>;
+
+/** A CKB lock script, as fnn and CCC print it. */
+export const LockScript = z.object({
+  code_hash: hex,
+  hash_type: z.enum(["type", "data", "data1", "data2"]),
+  args: hex,
+});
+export type LockScript = z.infer<typeof LockScript>;
+
+/** Largest body a single fetch job may return. */
+export const MAX_FETCH_BYTES = 16 * 1024 * 1024;
+
 // ── agent → gateway ─────────────────────────────────────────────────────────
 export const Hello = z.object({
   type: z.literal("hello"),
@@ -73,6 +94,13 @@ export const Hello = z.object({
   settings: SharingSettings,
   /** Proof the agent controls fiberPubkey is out of scope for v1; token from sharer registration. */
   token: z.string().min(16).max(128),
+  capabilities: z.array(Capability).min(1).max(4).default(["connect"]),
+  client: z.enum(["agent", "browser"]).default("agent"),
+  /**
+   * The on-chain lock of the sharer node's wallet. Lets the operator sponsor the small deposit a
+   * node needs to accept its first payment channel (testnet), so a new sharer needs no CKB.
+   */
+  wallet: z.object({ lock: LockScript }).optional(),
 });
 
 export const Opened = z.object({ type: z.literal("opened"), streamId });
@@ -84,6 +112,17 @@ export const Invoice = z.object({
   invoice: z.string().min(10).max(4096),
   paymentHash: hex,
   amount: z.string().regex(/^\d+$/),
+});
+
+export const FetchHead = z.object({
+  type: z.literal("fetch_head"),
+  streamId,
+  status: z.number().int().min(100).max(599),
+  /** URL after redirects. */
+  finalUrl: z.string().url().max(2048),
+  contentType: z.string().max(200),
+  /** A few response headers useful to the buyer (content-language, cache-control, ...). */
+  headers: z.record(z.string().max(64), z.string().max(512)).default({}),
 });
 
 export const AgentState = z.object({
@@ -113,6 +152,28 @@ export const Open = z.object({
   buyerRef: z.string().max(32),
 });
 
+export const Fetch = z.object({
+  type: z.literal("fetch"),
+  streamId,
+  url: z.string().url().max(2048).refine((u) => u.startsWith("https://"), "https only"),
+  category: Category,
+  buyerRef: z.string().max(32),
+  /** The sharer stops reading the body past this many bytes. */
+  maxBytes: z.number().int().min(1).max(MAX_FETCH_BYTES),
+});
+
+export const LiquidityState = z.enum(["checking", "waiting_peer", "sponsoring", "opening", "ready", "failed", "unavailable"]);
+export type LiquidityState = z.infer<typeof LiquidityState>;
+
+export const Liquidity = z.object({
+  type: z.literal("liquidity"),
+  state: LiquidityState,
+  detail: z.string().max(300).optional(),
+  /** CKB transaction hashes the sharer can look up on the explorer. */
+  sponsorTx: hex.optional(),
+  fundingTx: hex.optional(),
+});
+
 export const Paid = z.object({
   type: z.literal("paid"),
   seq: z.number().int().min(1),
@@ -126,8 +187,8 @@ export const Reject = z.object({ type: z.literal("reject"), reason: z.string().m
 // ── both directions ─────────────────────────────────────────────────────────
 export const Close = z.object({ type: z.literal("close"), streamId, reason: z.string().max(200).optional() });
 
-export const AgentMessage = z.discriminatedUnion("type", [Hello, Opened, OpenFailed, Invoice, AgentState, Close]);
-export const GatewayMessage = z.discriminatedUnion("type", [Welcome, Open, Paid, Reject, Close]);
+export const AgentMessage = z.discriminatedUnion("type", [Hello, Opened, OpenFailed, FetchHead, Invoice, AgentState, Close]);
+export const GatewayMessage = z.discriminatedUnion("type", [Welcome, Open, Fetch, Liquidity, Paid, Reject, Close]);
 export type AgentMessage = z.infer<typeof AgentMessage>;
 export type GatewayMessage = z.infer<typeof GatewayMessage>;
 

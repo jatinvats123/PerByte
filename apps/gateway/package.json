@@ -9,6 +9,7 @@
     "dev": "tsx watch src/index.ts"
   },
   "dependencies": {
+    "@ckb-ccc/core": "1.25.0",
     "@hono/node-server": "^1.19.0",
     "@perbyte/fiber": "*",
     "@perbyte/protocol": "*",

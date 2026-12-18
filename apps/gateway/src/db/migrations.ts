@@ -141,4 +141,54 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
         SELECT buyer_id, CAST(SUM(CAST(amount AS INTEGER)) AS TEXT), MAX(created_at) FROM buyer_ledger GROUP BY buyer_id;
     `,
   },
+  {
+    id: 3,
+    name: "browser sharers: sponsored deposits, hub channels, LocalView fetches",
+    sql: `
+      -- Testnet CKB the operator sent to a new sharer node so it can accept its first channel.
+      CREATE TABLE sponsorships (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        pubkey      TEXT NOT NULL,
+        lock_args   TEXT NOT NULL,
+        amount      TEXT NOT NULL,
+        tx_hash     TEXT,
+        status      TEXT NOT NULL CHECK (status IN ('sent','committed','failed')),
+        error       TEXT,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX sponsorships_pubkey ON sponsorships(pubkey);
+      CREATE INDEX sponsorships_created ON sponsorships(created_at);
+
+      -- Channels the hub opened to sharers.
+      CREATE TABLE hub_channels (
+        pubkey        TEXT PRIMARY KEY,
+        funding_tx    TEXT,
+        amount        TEXT NOT NULL,
+        state         TEXT NOT NULL,
+        detail        TEXT,
+        updated_at    INTEGER NOT NULL
+      );
+
+      -- One row per LocalView page fetch (sandbox or paid).
+      CREATE TABLE localview_fetches (
+        id            TEXT PRIMARY KEY,
+        buyer_id      TEXT,
+        visitor       TEXT,
+        url           TEXT NOT NULL,
+        final_url     TEXT,
+        country       TEXT NOT NULL,
+        sharer        TEXT,
+        exit_country  TEXT,
+        exit_org      TEXT,
+        status        INTEGER,
+        bytes         INTEGER NOT NULL DEFAULT 0,
+        ms            INTEGER,
+        cost          TEXT NOT NULL DEFAULT '0',
+        outcome       TEXT NOT NULL,
+        created_at    INTEGER NOT NULL
+      );
+      CREATE INDEX localview_visitor ON localview_fetches(visitor, created_at);
+      CREATE INDEX localview_created ON localview_fetches(created_at);
+    `,
+  },
 ];

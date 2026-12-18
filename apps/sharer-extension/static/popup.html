@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PerByte Share</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true"></span><div><strong>PerByte Share</strong><small>Paid per MiB over Fiber</small></div></div>
+  <span id="pill" class="pill">starting</span>
+</header>
+
+<section class="switch-row">
+  <div>
+    <h1>Share bandwidth</h1>
+    <p id="switch-sub">Buyers' page fetches run from your connection. You are paid for every MiB.</p>
+  </div>
+  <label class="switch"><input id="enabled" type="checkbox" aria-label="Share bandwidth"><span></span></label>
+</section>
+
+<ol class="steps" id="steps">
+  <li data-step="node"><b></b><div><span>Fiber node in this browser</span><small></small></div></li>
+  <li data-step="hub"><b></b><div><span>Connected to the PerByte hub</span><small></small></div></li>
+  <li data-step="channel"><b></b><div><span>Payment channel</span><small></small></div></li>
+  <li data-step="share"><b></b><div><span>Sharing</span><small></small></div></li>
+</ol>
+
+<section class="cards">
+  <div class="card"><small>Earned</small><strong id="earned">0</strong><span>CKB</span></div>
+  <div class="card"><small>Today</small><strong id="today">0</strong><span id="cap">MiB</span></div>
+  <div class="card"><small>Ticks paid</small><strong id="ticks">0</strong><span id="latency">—</span></div>
+</section>
+
+<section>
+  <h2>Recent jobs</h2>
+  <ul id="jobs" class="jobs"><li class="empty">No jobs yet.</li></ul>
+</section>
+
+<details>
+  <summary>Limits</summary>
+  <form id="limits" class="form">
+    <label>Country <input name="country" maxlength="2" pattern="[A-Za-z]{2}" required></label>
+    <label>Daily cap (MiB, 0 = none) <input name="dailyCapMiB" type="number" min="0" max="100000"></label>
+    <label>Share from <input name="from" type="number" min="0" max="23"> to <input name="to" type="number" min="0" max="24"> h <small>(empty = any time)</small></label>
+    <fieldset><legend>Refuse these uses</legend>
+      <label><input type="checkbox" name="block" value="ad_verification"> Ad verification</label>
+      <label><input type="checkbox" name="block" value="price_monitoring"> Price monitoring</label>
+      <label><input type="checkbox" name="block" value="market_research"> Market research</label>
+      <label><input type="checkbox" name="block" value="seo_monitoring"> SEO monitoring</label>
+      <label><input type="checkbox" name="block" value="app_qa"> App QA</label>
+    </fieldset>
+    <label>Parallel jobs <input name="maxStreams" type="number" min="1" max="16"></label>
+    <button type="submit">Save limits</button>
+  </form>
+</details>
+
+<details>
+  <summary>Wallet</summary>
+  <div class="form">
+    <p class="mono" id="address">—</p>
+    <p>On chain: <b id="onchain">—</b> CKB · In channel: <b id="inchannel">—</b> CKB</p>
+    <p class="hint" id="fund-hint"></p>
+    <label>Cash out to CKB address <input id="cashout-to" placeholder="ckt1…"></label>
+    <button id="cashout" type="button">Close channel and send my earnings</button>
+    <p class="hint" id="cashout-msg"></p>
+  </div>
+</details>
+
+<details>
+  <summary>Advanced</summary>
+  <form id="advanced" class="form">
+    <label>Gateway <input name="gatewayUrl" type="url" required></label>
+    <button type="submit">Save</button>
+    <p class="mono small" id="pubkey"></p>
+  </form>
+</details>
+
+<details>
+  <summary>Activity log</summary>
+  <pre id="log" class="log"></pre>
+</details>
+
+<footer>Your cookies and logins are never used: jobs fetch public pages only, and anything on your home network is refused.</footer>
+<script src="popup.js"></script>
+</body>
+</html>

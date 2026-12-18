@@ -1,0 +1,326 @@
+// LocalView, fetch jobs, verified exits and browser-sharer liquidity, end to end in one process
+// (real HTTP API and WebSocket tunnel; Fiber, the hub and IP lookups faked).
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { Readable } from "node:stream";
+import type { IncomingMessage } from "node:http";
+import pino from "pino";
+import WebSocket from "ws";
+import type { Channel, FiberClient } from "@perbyte/fiber";
+import { MIB, PROTOCOL_VERSION, checkFetchUrl, encodeData, encodeMessage, parseGatewayMessage } from "@perbyte/protocol";
+import { loadConfig } from "../src/config.ts";
+import { startGateway, type Gateway } from "../src/gateway.ts";
+import { pageFacts } from "../src/localview.ts";
+import { loadConfig as loadAgentConfig } from "../../sharer-agent/src/config.ts";
+import { AgentStore } from "../../sharer-agent/src/store.ts";
+import { TunnelClient } from "../../sharer-agent/src/tunnel/client.ts";
+import type { Fetcher } from "../../sharer-agent/src/relay.ts";
+import { FakeFiberNetwork } from "./fake-fiber.ts";
+
+const log = pino({ level: process.env.TEST_LOG ?? "silent" });
+const ADMIN = "test-admin-token-0123456789";
+const cleanups: (() => unknown)[] = [];
+after(async () => { for (const c of cleanups.reverse()) await c(); });
+
+async function until<T>(fn: () => T | Promise<T>, label: string, timeoutMs = 10_000): Promise<NonNullable<T>> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v as NonNullable<T>;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** ipinfo-style lookup: every address is "in" whatever country the test says. */
+function fakeGeo(country: string, org = "AS24560 Bharti Airtel Ltd.") {
+  const calls: string[] = [];
+  const impl = (async (url: string) => {
+    calls.push(String(url));
+    return new Response(JSON.stringify({ country, org, city: "Delhi" }), { headers: { "Content-Type": "application/json" } });
+  }) as unknown as typeof fetch;
+  return { impl, calls };
+}
+
+class FakeHub {
+  readonly pubkey = "02" + "ab".repeat(32);
+  readonly peers = new Set<string>();
+  readonly channels: Channel[] = [];
+  readonly opened: { pubkey: string; funding_amount: string; public?: boolean }[] = [];
+  readyAfterMs = 30;
+  node() {
+    return {
+      nodeInfo: async () => ({ pubkey: this.pubkey }) as never,
+      listPeers: async () => [...this.peers].map((pubkey) => ({ pubkey, address: "/ip4/1.2.3.4/tcp/1" })),
+      listChannels: async (p: { pubkey?: string } = {}) => this.channels.filter((c) => !p.pubkey || c.pubkey === p.pubkey),
+      openChannel: async (p: { pubkey: string; funding_amount: string; public?: boolean }) => {
+        this.opened.push(p);
+        const c = {
+          channel_id: "0x" + crypto.randomBytes(32).toString("hex"), pubkey: p.pubkey, is_acceptor: false, is_public: false, is_one_way: false,
+          state: { state_name: "NegotiatingFunding" }, local_balance: p.funding_amount, remote_balance: "0x0", offered_tlc_balance: "0x0", received_tlc_balance: "0x0",
+          pending_tlcs: [], created_at: "0x0", enabled: true, tlc_expiry_delta: "0x5265c00", tlc_fee_proportional_millionths: "0x3e8", channel_outpoint: null,
+        } as unknown as Channel;
+        this.channels.push(c);
+        setTimeout(() => {
+          (c as { state: unknown }).state = { state_name: "ChannelReady" };
+          (c as { channel_outpoint: unknown }).channel_outpoint = { tx_hash: "0x" + "cd".repeat(32), index: "0x0" };
+        }, this.readyAfterMs);
+        return { temporary_channel_id: "0x01" } as never;
+      },
+    };
+  }
+}
+
+async function setup(opts: { geo?: ReturnType<typeof fakeGeo>; hub?: FakeHub; sponsor?: { sent: string[] } | null; env?: Record<string, string>; fetcher?: Fetcher; agent?: boolean } = {}) {
+  const fiber = new FakeFiberNetwork();
+  const gatewayNode = fiber.node("gateway");
+  const sharerNode = fiber.node("sharer");
+  const config = loadConfig({
+    PERBYTE_ENV: "test", PERBYTE_API_PORT: "0", PERBYTE_PROXY_PORT: "0", PERBYTE_DB: ":memory:", PERBYTE_CUTOFF_MS: "800",
+    PERBYTE_PREPAY_TICKS: "2", PERBYTE_ADMIN_TOKEN: ADMIN, PERBYTE_GEOIP_URL: "http://geo.test/{ip}",
+    PERBYTE_SANDBOX_FETCHES_PER_DAY: "3", PERBYTE_HUB_WSS_ADDR: "/dns4/fiber.test/tcp/443/wss/p2p/QmHub",
+    ...opts.env,
+  });
+  const sponsorImpl = opts.sponsor
+    ? { send: async (_lock: unknown, amount: bigint) => { opts.sponsor!.sent.push(amount.toString()); return "0x" + "ee".repeat(32); }, waitCommitted: async () => {} }
+    : null;
+  const gw: Gateway = await startGateway(config, gatewayNode as unknown as FiberClient, log, {
+    paymaster: { paymentTimeoutMs: 2_000 },
+    exitLookup: (opts.geo ?? fakeGeo("NG", "AS29465 MTN Nigeria")).impl,
+    hub: opts.hub?.node() as never,
+    sponsor: sponsorImpl,
+    liquidity: { pollMs: 20, peerWaitMs: 3_000, readyWaitMs: 5_000 },
+    localviewSettleMs: 1_500,
+  });
+  cleanups.push(() => gw.close());
+  const api = `http://127.0.0.1:${gw.apiPort}`;
+  const call = async (method: string, path: string, body?: unknown, auth?: string) => {
+    const res = await fetch(api + path, {
+      method,
+      headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(text); } catch { json = text; }
+    return { status: res.status, json, headers: res.headers };
+  };
+
+  let tunnel: TunnelClient | null = null;
+  let store: AgentStore | null = null;
+  if (opts.agent !== false) {
+    const reg = await call("POST", "/api/sharers/register", { fiberPubkey: sharerNode.pubkey, country: "ng" });
+    const agentConfig = loadAgentConfig({ PERBYTE_GATEWAY_URL: api, PERBYTE_AGENT_DB: ":memory:", PERBYTE_COUNTRY: "NG", PERBYTE_TIMEZONE: "UTC" });
+    store = new AgentStore(":memory:");
+    tunnel = new TunnelClient(agentConfig, { fiberPubkey: sharerNode.pubkey, token: reg.json.token }, sharerNode as unknown as FiberClient, store,
+      () => store!.settings("UTC"), log, undefined, opts.fetcher);
+    tunnel.start();
+    cleanups.push(() => tunnel!.stop());
+    await until(() => tunnel!.state === "connected" && gw.tunnels.list().length === 1, "agent connected");
+    await until(() => gw.tunnels.list()[0]!.exit, "exit verified");
+  }
+  return { fiber, gw, api, call, tunnel, store };
+}
+
+/** A fetcher standing in for the real HTTPS request: serves `body` for any URL. */
+function staticFetcher(body: Buffer, contentType = "text/html; charset=utf-8", seen: string[] = []): Fetcher {
+  return async (url) => {
+    seen.push(url);
+    return { status: 200, finalUrl: url, contentType, headers: { "content-language": "en-IN" }, body: Readable.from([body]) as unknown as IncomingMessage };
+  };
+}
+
+const PAGE = (extra = "") => Buffer.from(`<!doctype html><html lang="en-IN"><head><title>Pricing | Example</title></head><body><p>Plans from ₹149/month or ₹1,499/year.</p>${extra}</body></html>`);
+
+test("fetch URL policy refuses anything but public https names", () => {
+  assert.equal(checkFetchUrl("https://www.amazon.in/dp/123").ok, true);
+  for (const bad of ["http://example.com/", "https://127.0.0.1/", "https://[::1]/", "https://192.168.1.1/admin", "https://router.local/", "https://localhost/",
+    "https://user:pw@example.com/", "https://example.com:8443/", "ftp://example.com/", "not a url", "https://nas.home.arpa/"]) {
+    assert.equal(checkFetchUrl(bad).ok, false, bad);
+  }
+});
+
+test("page facts pick out title, language, prices and currency", () => {
+  const f = pageFacts(PAGE().toString());
+  assert.equal(f.title, "Pricing | Example");
+  assert.equal(f.lang, "en-IN");
+  assert.equal(f.currency, "INR");
+  assert.ok(f.prices.includes("₹149"), f.prices.join("|"));
+});
+
+test("LocalView fetches through a home sharer, pays it per MiB and reports the checked exit", async () => {
+  const seen: string[] = [];
+  const big = PAGE("x".repeat(Math.floor(2.5 * MIB)));
+  const { call, tunnel, gw, store: storeRef } = await setup({ geo: fakeGeo("NG", "AS29465 MTN Nigeria"), fetcher: staticFetcher(big, undefined, seen) });
+
+  const countries = await call("GET", "/api/localview/countries");
+  assert.equal(countries.status, 200);
+  assert.deepEqual(countries.json.countries.map((c: { country: string }) => c.country), ["NG"]);
+  assert.deepEqual(countries.json.countries[0].networks, ["MTN Nigeria"]);
+
+  const r = await call("POST", "/api/localview/fetch", { url: "https://www.netflix.com/", country: "ng" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(seen, ["https://www.netflix.com/"]);
+  assert.equal(r.json.status, 200);
+  assert.equal(r.json.bytes, big.length, "every byte came back");
+  assert.equal(r.json.exit.country, "NG");
+  assert.equal(r.json.exit.network, "MTN Nigeria");
+  assert.equal(r.json.exit.verified, true);
+  assert.equal(r.json.facts.currency, "INR");
+  assert.equal(r.json.billing.mode, "sandbox");
+  assert.equal(r.json.billing.sharerEarnedShannons, String(Math.ceil((big.length * 1_000_000) / MIB)));
+  // 2.5 MiB = 3 ticks; the gateway paid them (some may be prepaid ahead) while the page loaded.
+  assert.ok(r.json.payments.length >= 2, `payments shown: ${r.json.payments.length}`);
+  await until(() => tunnel!.session!.ledger.ticksPaid >= 3, "sharer saw 3 ticks paid");
+
+  // The preview is served sandboxed with its own CSP and a <base> pointing at the real page.
+  const view = await fetch(`http://127.0.0.1:${gw.apiPort}${r.json.preview.path}`);
+  const html = await view.text();
+  assert.match(view.headers.get("content-security-policy") ?? "", /sandbox/);
+  assert.match(view.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+  assert.match(html, /<base href="https:\/\/www\.netflix\.com\/">/);
+  const raw = await fetch(`http://127.0.0.1:${gw.apiPort}${r.json.preview.rawPath}`);
+  assert.match(raw.headers.get("content-type") ?? "", /text\/plain/);
+
+  // The sharer's own activity log shows the job.
+  const { store } = { store: storeRef! };
+  assert.equal((store.recentActivity() as { host: string }[])[0]?.host, "www.netflix.com");
+});
+
+test("LocalView sandbox: fixed site list, daily limit, and errors for missing countries", async () => {
+  const { call } = await setup({ fetcher: staticFetcher(PAGE()) });
+  const off = await call("POST", "/api/localview/fetch", { url: "https://evil.example.net/", country: "NG" });
+  assert.equal(off.status, 403);
+  assert.equal(off.json.error, "host_not_in_sandbox");
+  const nowhere = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "JP" });
+  assert.equal(nowhere.status, 503);
+  assert.equal(nowhere.json.error, "no_sharer");
+  const lan = await call("POST", "/api/localview/fetch", { url: "https://192.168.0.1/", country: "NG" });
+  assert.equal(lan.status, 400);
+  for (let i = 0; i < 3; i++) assert.equal((await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" })).status, 200);
+  const capped = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" });
+  assert.equal(capped.status, 429);
+  const usage = await call("GET", "/api/localview/usage");
+  assert.equal(usage.json.fetches, 3);
+});
+
+test("a verified buyer's LocalView fetch is billed to its balance and limited to its allowlist", async () => {
+  const { call, fiber } = await setup({ fetcher: staticFetcher(PAGE("y".repeat(MIB))) });
+  const signup = await call("POST", "/api/buyers", {
+    company: "Acme Pricing", website: "https://acme.example", contactName: "Test Buyer", contactEmail: "ops@acme.example", country: "SG",
+    category: "price_monitoring", useCase: "Checking that our prices show correctly in Nigeria.", patterns: ["shop.acme.example"],
+  });
+  const key = (await call("POST", `/api/admin/buyers/${signup.json.id}/review`, { status: "approved" }, ADMIN)).json.apiKey as string;
+  const broke = await call("POST", "/api/localview/fetch", { url: "https://shop.acme.example/p/1", country: "NG" }, key);
+  assert.equal(broke.status, 402);
+  const topup = await call("POST", "/api/buyer/topups", { amount: String(100n * 100_000_000n) }, key);
+  fiber.payExternal(topup.json.invoice);
+  await until(async () => (await call("GET", "/api/buyer/me", undefined, key)).json.balance !== "0", "top-up credited");
+  const notAllowed = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" }, key);
+  assert.equal(notAllowed.status, 403);
+  const r = await call("POST", "/api/localview/fetch", { url: "https://shop.acme.example/p/1", country: "NG" }, key);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.billing.mode, "buyer");
+  // The meter bills by the byte, carrying fractions of a shannon; the quote rounds up, so they agree within 1 shannon.
+  await until(async () => {
+    const charged = 100n * 100_000_000n - BigInt((await call("GET", "/api/buyer/me", undefined, key)).json.balance);
+    const diff = BigInt(r.json.billing.costShannons) - charged;
+    return charged > 0n && diff >= 0n && diff <= 1n;
+  }, "buyer charged for the bytes");
+  const bad = await call("POST", "/api/localview/fetch", { url: "https://shop.acme.example/", country: "NG" }, "pb_test_wrong");
+  assert.equal(bad.status, 401);
+});
+
+test("sharers are routed by the country their exit really is in, not the one they declare", async () => {
+  // The agent declares NG but its address geolocates to IN.
+  const { call, gw } = await setup({ geo: fakeGeo("IN"), fetcher: staticFetcher(PAGE()) });
+  assert.equal(gw.tunnels.list()[0]!.country, "IN");
+  assert.equal(gw.tunnels.list()[0]!.declaredCountry, "NG");
+  assert.equal((await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" })).status, 503);
+  const r = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "IN" });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.exit.city, "Delhi");
+  const net = await call("GET", "/api/network");
+  assert.equal(net.json.sharers[0].country, "IN");
+  assert.equal(net.json.hubWss, "/dns4/fiber.test/tcp/443/wss/p2p/QmHub");
+});
+
+/** A minimal browser sharer: speaks the tunnel protocol like the extension does. */
+async function browserSharer(api: string, pubkey: string, token: string, page: Buffer) {
+  const ws = new WebSocket(api.replace("http", "ws") + "/tunnel");
+  const liquidity: string[] = [];
+  const fetches: string[] = [];
+  await new Promise<void>((r) => ws.once("open", () => r()));
+  ws.send(encodeMessage({
+    type: "hello", protocol: PROTOCOL_VERSION, agentVersion: "perbyte-extension/test", fiberPubkey: pubkey, country: "NG",
+    settings: { dailyCapBytes: 0, allowedHours: [], timezone: "UTC", blockedCategories: [], maxStreams: 4 }, token,
+    capabilities: ["fetch"], client: "browser",
+    wallet: { lock: { code_hash: "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8", hash_type: "type", args: "0x" + "11".repeat(20) } },
+  }));
+  ws.on("message", (data, isBinary) => {
+    if (isBinary) return;
+    const p = parseGatewayMessage(data.toString());
+    if (!p.ok) return;
+    const m = p.value;
+    if (m.type === "liquidity") liquidity.push(m.state);
+    if (m.type === "fetch") {
+      fetches.push(m.url);
+      ws.send(encodeMessage({ type: "fetch_head", streamId: m.streamId, status: 200, finalUrl: m.url, contentType: "text/html", headers: {} }));
+      ws.send(encodeData(m.streamId, page));
+      ws.send(encodeMessage({ type: "close", streamId: m.streamId, reason: "fetched" }));
+    }
+  });
+  return { ws, liquidity, fetches };
+}
+
+test("a browser sharer gets a sponsored deposit and a hub channel before any traffic, then serves fetch jobs", async () => {
+  const hub = new FakeHub();
+  const sponsor = { sent: [] as string[] };
+  const { call, api, gw } = await setup({ hub, sponsor, agent: false, fetcher: undefined, env: { PERBYTE_CHANNEL_FUNDING_CKB: "300" } });
+  const pubkey = "03" + crypto.randomBytes(32).toString("hex");
+  const reg = await call("POST", "/api/sharers/register", { fiberPubkey: pubkey, country: "NG" });
+  const b = await browserSharer(api, pubkey, reg.json.token, PAGE());
+  cleanups.push(() => b.ws.close());
+  await until(() => b.liquidity.includes("waiting_peer"), "told to connect to the hub");
+  // Not routable yet: the gateway has no way to pay it.
+  assert.equal((await call("GET", "/api/localview/countries")).json.countries.length, 0);
+  assert.equal((await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" })).status, 503);
+
+  hub.peers.add(pubkey); // the extension's node dials the hub
+  await until(() => b.liquidity.includes("ready"), "channel ready", 5_000);
+  assert.deepEqual(b.liquidity.filter((s, i, a) => a.indexOf(s) === i), ["checking", "waiting_peer", "sponsoring", "opening", "ready"]);
+  assert.deepEqual(sponsor.sent, [String(200n * 100_000_000n)], "one 200 CKB deposit");
+  assert.equal(hub.opened.length, 1);
+  assert.equal(hub.opened[0]!.funding_amount, "0x" + (300n * 100_000_000n).toString(16));
+  assert.equal(hub.opened[0]!.public, false);
+  const session = gw.tunnels.list()[0]!;
+  assert.equal(session.hopHints.length, 1, "payments carry a hop hint for the private channel");
+  assert.equal(session.hopHints[0]!.pubkey, hub.pubkey);
+  assert.equal(session.hopHints[0]!.channel_outpoint, "0x" + "cd".repeat(32) + "00000000", "outpoint in fnn's string form");
+  assert.equal((gw.db.prepare("SELECT state FROM hub_channels WHERE pubkey = ?").get(pubkey) as { state: string }).state, "ready");
+
+  const r = await call("POST", "/api/localview/fetch", { url: "https://www.wikipedia.org/", country: "NG" });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.exit.client, "browser");
+  assert.deepEqual(b.fetches, ["https://www.wikipedia.org/"]);
+
+  // Reconnecting reuses the channel: no second deposit, no second open.
+  b.ws.close();
+  await until(() => gw.tunnels.list().length === 0, "session closed");
+  const again = await browserSharer(api, pubkey, reg.json.token, PAGE());
+  cleanups.push(() => again.ws.close());
+  await until(() => again.liquidity.includes("ready"), "ready again");
+  assert.equal(hub.opened.length, 1);
+  assert.equal(sponsor.sent.length, 1);
+});
+
+test("a desktop agent never gets fetch jobs it did not announce, and browser sharers never get CONNECT tunnels", async () => {
+  const { gw } = await setup({ fetcher: staticFetcher(PAGE()) });
+  const s = gw.tunnels.list()[0]!;
+  assert.deepEqual(s.info.capabilities, ["connect", "fetch"]);
+  assert.equal(gw.tunnels.pick("market_research", "NG", "fetch"), s);
+  assert.equal(gw.tunnels.pick("market_research", "NG", "connect"), s);
+  s.info.capabilities = ["fetch"];
+  assert.equal(gw.tunnels.pick("market_research", "NG", "connect"), null);
+});

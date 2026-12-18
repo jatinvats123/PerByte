@@ -1,6 +1,7 @@
 // One connected sharer agent. Multiplexes buyer streams over a single WebSocket and
 // meters every payload byte independently of the agent (PayGuard), which is what the
 // gateway trusts when deciding which of the agent's invoices to pay.
+import type { HopHint } from "@perbyte/fiber";
 import { Duplex } from "node:stream";
 import { EventEmitter } from "node:events";
 import type WebSocket from "ws";
@@ -10,8 +11,11 @@ import {
   decodeData,
   encodeData,
   encodeMessage,
+  type Capability,
   type Category,
   type GatewayMessage,
+  type LiquidityState,
+  type LockScript,
   type PaymentTerms,
   type PauseReason,
   type SharingSettings,
@@ -26,6 +30,36 @@ export interface SessionEvents {
   invoice: [{ seq: number; invoice: string; paymentHash: string; amount: bigint }];
   state: [{ paused: boolean; reason: PauseReason | null }];
   closed: [reason: string];
+}
+
+export interface FetchRequest {
+  url: string;
+  category: Category;
+  buyerRef: string;
+  maxBytes: number;
+}
+
+export interface FetchHeadInfo {
+  status: number;
+  finalUrl: string;
+  contentType: string;
+  headers: Record<string, string>;
+}
+
+/** Where this sharer's traffic really exits, as the gateway sees it (not what the sharer claims). */
+export interface ExitInfo {
+  ip: string;
+  country: string | null;
+  org: string | null;
+  city: string | null;
+  verified: boolean;
+}
+
+export interface SessionInfo {
+  capabilities: Capability[];
+  client: "agent" | "browser";
+  remoteIp: string;
+  wallet?: { lock: LockScript };
 }
 
 export interface OpenStreamRequest {
@@ -81,19 +115,30 @@ export class SharerSession extends EventEmitter<SessionEvents> {
   private nextStreamId = 1;
   private readonly streams = new Map<number, TunnelStream>();
   private readonly pendingOpens = new Map<number, { resolve: (s: TunnelStream) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private readonly fetchHeads = new Map<number, FetchHeadInfo>();
+  /** Verified exit (filled in shortly after connect by the gateway's IP lookup). */
+  exit: ExitInfo | null = null;
+  /**
+   * State of the hub's payment channel to this sharer. Only "ready" sharers get buyer traffic:
+   * routing to a sharer the gateway cannot pay would just make it cut the stream.
+   */
+  liquidity: LiquidityState = "ready";
+  /** Route hints for paying this sharer (its last hop is a private channel from the hub). */
+  hopHints: HopHint[] = [];
   private alive = true;
-  private closed = false;
+  closed = false;
   private readonly parked: { streamId: number; buf: Buffer; cb: (err?: Error | null) => void }[] = [];
   private parkTimer: NodeJS.Timeout | null = null;
 
   constructor(
     readonly id: string,
     readonly pubkey: string,
-    readonly country: string,
+    readonly declaredCountry: string,
     public settings: SharingSettings,
     readonly terms: PaymentTerms,
     private readonly ws: WebSocket,
     private readonly log: Logger,
+    readonly info: SessionInfo = { capabilities: ["connect"], client: "agent", remoteIp: "?" },
   ) {
     super();
     // Prepay exactly as far ahead as the agent's ledger invoices.
@@ -101,6 +146,20 @@ export class SharerSession extends EventEmitter<SessionEvents> {
   }
 
   get activeStreams() { return this.streams.size; }
+
+  /** Country used for routing: the verified exit country when known, else what the sharer declared. */
+  get country(): string {
+    return this.exit?.country ?? this.declaredCountry;
+  }
+
+  can(cap: Capability): boolean {
+    return this.info.capabilities.includes(cap);
+  }
+
+  setLiquidity(state: LiquidityState, extra: { detail?: string; sponsorTx?: string; fundingTx?: string } = {}) {
+    this.liquidity = state;
+    this.send({ type: "liquidity", state, ...extra });
+  }
   get observedBytes() { return this.guard.observedBytes; }
 
   /**
@@ -108,7 +167,7 @@ export class SharerSession extends EventEmitter<SessionEvents> {
    * for a tick payment ("unpaid", within the cut-off) still accepts: the stream just waits a moment.
    */
   accepts(category: Category): boolean {
-    if (this.closed || this.streams.size >= this.settings.maxStreams || this.settings.blockedCategories.includes(category)) return false;
+    if (this.closed || this.liquidity !== "ready" || this.streams.size >= this.settings.maxStreams || this.settings.blockedCategories.includes(category)) return false;
     if (!this.paused) return true;
     return this.pauseReason === "unpaid" && this.pausedAt !== null && Date.now() - this.pausedAt < this.terms.cutoffMs;
   }
@@ -141,6 +200,38 @@ export class SharerSession extends EventEmitter<SessionEvents> {
       this.streams.set(id, stream);
       this.send({ type: "open", streamId: id, host: req.host, port: req.port, category: req.category, buyerRef: req.buyerRef });
     });
+  }
+
+  /**
+   * Asks the sharer to fetch one URL itself. Resolves once the response head arrives; the body
+   * then streams into the returned TunnelStream (metered like any other stream).
+   */
+  fetch(req: FetchRequest): Promise<{ stream: TunnelStream; head: FetchHeadInfo }> {
+    if (!this.can("fetch")) return Promise.reject(new Error("this sharer does not do fetch jobs"));
+    if (!this.accepts(req.category)) return Promise.reject(new Error("sharer cannot accept streams right now"));
+    const id = this.nextStreamId++;
+    const stream = new TunnelStream(id, this);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingOpens.delete(id);
+        this.streams.delete(id);
+        this.send({ type: "close", streamId: id, reason: "fetch timed out" });
+        reject(new Error(`sharer did not answer the fetch within ${OPEN_TIMEOUT_MS * 2} ms`));
+      }, OPEN_TIMEOUT_MS * 2);
+      this.pendingOpens.set(id, {
+        resolve: (s) => { clearTimeout(timer); resolve({ stream: s, head: this.fetchHeads.get(id)! }); this.fetchHeads.delete(id); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+        timer,
+      });
+      this.streams.set(id, stream);
+      this.send({ type: "fetch", streamId: id, url: req.url, category: req.category, buyerRef: req.buyerRef, maxBytes: req.maxBytes });
+    });
+  }
+
+  onFetchHead(streamId: number, head: FetchHeadInfo) {
+    if (!this.pendingOpens.has(streamId)) return;
+    this.fetchHeads.set(streamId, head);
+    this.onOpened(streamId);
   }
 
   /**
@@ -236,7 +327,15 @@ export class SharerSession extends EventEmitter<SessionEvents> {
     this.streams.delete(streamId);
     s.closeReason = reason ?? "destination closed";
     s.push(null);
-    s.destroy();
+    // A fetch job can deliver its head, whole body and close in one burst, before the reader has
+    // attached. Destroying now would drop those buffered bytes, so end the stream once they are read.
+    if (s.readableLength === 0 && s.readableFlowing) {
+      s.destroy();
+      return;
+    }
+    const timer = setTimeout(() => s.destroy(), 30_000);
+    timer.unref();
+    s.once("end", () => { clearTimeout(timer); s.destroy(); });
   }
 
   onState(paused: boolean, reason: PauseReason | null, settings?: SharingSettings) {

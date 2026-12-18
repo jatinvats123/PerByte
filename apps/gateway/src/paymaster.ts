@@ -102,6 +102,8 @@ export class Paymaster {
   private drain(session: SharerSession) {
     const q = this.queues.get(session.id);
     if (!q || q.length === 0 || this.closing) return;
+    // A browser sharer's channel may still be opening: hold its invoices until there is a route.
+    if (session.liquidity !== "ready") return;
     q.sort((a, b) => a.seq - b.seq);
     const now = Date.now();
     for (let i = 0; i < q.length; ) {
@@ -139,6 +141,8 @@ export class Paymaster {
         invoice: p.invoice,
         max_fee_amount: toHex(this.maxFee),
         timeout: toHex(Math.ceil(this.timeoutMs / 1000)),
+        // A browser sharer sits behind a private hub channel the network graph does not know.
+        ...(session.hopHints.length ? { hop_hints: session.hopHints } : {}),
       });
       result = sent.status === "Success" || sent.status === "Failed"
         ? sent

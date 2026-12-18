@@ -33,6 +33,8 @@ function humanError(code: string | undefined, status: number): string {
     case "invalid_patterns": return "Some destinations are not valid domains.";
     case "not_found": return "Not found.";
     case "admin_disabled": return "Admin access is disabled on this gateway.";
+    case "no_sharer": return "No home connection in that country is sharing right now.";
+    case "sandbox_limit": return "Free sandbox limit reached for today.";
     default: return code?.startsWith("buyer_") ? `This account is ${code.slice(6)}.` : `Request failed (${status}).`;
   }
 }
@@ -62,6 +64,30 @@ export interface NetworkStats {
   pricing: { sharerPerMiB: string; buyerPerMiB: string; currency: string };
   proxy: ProxyAddress;
   hub: string | null;
+  hubWss?: string | null;
+  sharers?: { country: string; declaredCountry: string; network: string | null; verified: boolean; client: "agent" | "browser"; capabilities: string[]; liquidity: string; paused: boolean }[];
+}
+
+// ── LocalView ──────────────────────────────────────────────────────────────
+export interface LocalViewCountry { country: string; sharers: number; networks: string[]; verified: number; browser: number }
+
+export interface LocalViewResult {
+  id: string;
+  url: string;
+  finalUrl: string;
+  country: string;
+  status: number;
+  contentType: string;
+  headers: Record<string, string>;
+  preview: { path: string; rawPath: string } | null;
+  truncated: boolean;
+  bytes: number;
+  timing: { firstByteMs: number; totalMs: number };
+  exit: { country: string | null; network: string | null; city: string | null; ip: string; verified: boolean; client: "agent" | "browser" };
+  sharer: string;
+  facts: { title: string | null; lang: string | null; prices: string[]; currency: string | null };
+  billing: { mode: "sandbox" | "buyer"; costShannons: string; sharerEarnedShannons: string; pricePerMiB: string };
+  payments: { paymentHash: string; amount: string; fee: string | null; latencyMs: number | null }[];
 }
 
 export interface Health {
@@ -176,6 +202,11 @@ export const gateway = {
   rotateKey: (key: string) => request<{ apiKey: string; prefix: string }>(GATEWAY, "POST", "/api/buyer/keys/rotate", { token: key }),
   createTopup: (key: string, amount: bigint) => request<Topup>(GATEWAY, "POST", "/api/buyer/topups", { token: key, body: { amount: amount.toString() } }),
   topup: (key: string, hash: string) => request<Topup>(GATEWAY, "GET", `/api/buyer/topups/${hash}`, { token: key }),
+  localview: {
+    countries: () => request<{ countries: LocalViewCountry[]; pricePerMiB: string; maxBytes: number }>(GATEWAY, "GET", "/api/localview/countries"),
+    usage: () => request<{ fetches: number; bytes: number; limits: { fetches: number; bytes: number } }>(GATEWAY, "GET", "/api/localview/usage"),
+    fetch: (url: string, country: string, key?: string | null) => request<LocalViewResult>(GATEWAY, "POST", "/api/localview/fetch", { body: { url, country }, token: key ?? null }),
+  },
   admin: {
     buyers: (token: string | null, status?: string) => request<AdminBuyer[]>(GATEWAY, "GET", `/api/admin/buyers${status ? `?status=${status}` : ""}`, { token }),
     review: (token: string | null, id: string, status: "approved" | "rejected" | "suspended", note?: string) =>

@@ -6,7 +6,8 @@ import { PROTOCOL_VERSION, encodeMessage, parseGatewayMessage, type SharingSetti
 import { AGENT_VERSION, type AgentConfig } from "../config.ts";
 import type { AgentStore } from "../store.ts";
 import type { Logger } from "../log.ts";
-import { AgentSession, publicDialer, type Dialer } from "./session.ts";
+import { AgentSession, publicDialer, publicFetcher, type Dialer } from "./session.ts";
+import type { Fetcher } from "../relay.ts";
 
 export type ConnectionState = "idle" | "connecting" | "connected" | "rejected" | "backoff";
 
@@ -33,6 +34,7 @@ export class TunnelClient {
     private readonly settings: () => SharingSettings,
     private readonly log: Logger,
     private readonly dial: Dialer = publicDialer,
+    private readonly fetcher: Fetcher = publicFetcher,
   ) {}
 
   /** Subscribe to any state change (used to push live updates to the UI). */
@@ -66,6 +68,8 @@ export class TunnelClient {
         country: this.config.country,
         settings: this.settings(),
         token: this.identity.token,
+        capabilities: ["connect", "fetch"],
+        client: "agent",
       }));
     });
 
@@ -84,7 +88,7 @@ export class TunnelClient {
           this.state = "connected";
           this.lastError = null;
           this.session = new AgentSession(m.sessionId, m.terms, ws, this.fiber, this.store, this.settings, { expirySeconds: this.config.invoiceExpirySeconds, staleDueMs: this.config.staleInvoiceMs },
-            this.log.child({ session: m.sessionId }), () => this.changed(), this.dial);
+            this.log.child({ session: m.sessionId }), () => this.changed(), this.dial, this.fetcher);
           this.log.info({ session: m.sessionId, tickBytes: m.terms.tickBytes, pricePerTick: m.terms.pricePerTick }, "connected to gateway");
           this.changed();
           return;
@@ -96,6 +100,12 @@ export class TunnelClient {
           return;
         case "open":
           void this.session?.onOpen(m.streamId, m.host, m.port, m.category, m.buyerRef);
+          return;
+        case "fetch":
+          void this.session?.onFetch(m.streamId, m.url, m.category, m.buyerRef, m.maxBytes);
+          return;
+        case "liquidity":
+          this.log.info({ state: m.state, detail: m.detail }, "payment channel");
           return;
         case "close":
           this.session?.onClose(m.streamId);

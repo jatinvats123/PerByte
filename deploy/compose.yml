@@ -1,6 +1,7 @@
 # PerByte server: one Linux host (Docker + Compose v2), all on Fiber testnet.
 #
 #   web      Caddy: HTTPS website, /api, /health, /tunnel  -> ports 80, 443
+#            and fiber.<domain>: wss for browser sharers' in-extension Fiber nodes -> hub port 8239
 #   node     the hub's Fiber node (LSP); owns the shared network namespace -> port 8238 (P2P), 8890 (buyer proxy)
 #   fnn-gw   the gateway's Fiber node, in the same namespace
 #   gateway  the PerByte gateway app, in the same namespace
@@ -19,6 +20,8 @@ services:
       FIBER_SECRET_KEY_PASSWORD: ${FIBER_SECRET_KEY_PASSWORD:?set in deploy/.env}
       FNN_RPC_ADDR: 127.0.0.1:8237
       FNN_P2P_ADDR: /ip4/0.0.0.0/tcp/8238
+      # Browser sharers connect here through Caddy (wss://fiber.<domain>); not published directly.
+      FNN_WS_ADDR: /ip4/0.0.0.0/tcp/8239/ws
     volumes:
       - hub-node:/data
     ports:
@@ -59,6 +62,17 @@ services:
       PERBYTE_DB: /app/data/gateway.db
       PERBYTE_SHARER_PRICE_PER_MIB: ${PERBYTE_SHARER_PRICE_PER_MIB:-1000000}
       PERBYTE_BUYER_PRICE_PER_MIB: ${PERBYTE_BUYER_PRICE_PER_MIB:-3000000}
+      # Browser sharers: the hub opens a channel to each one (liquidity.ts) and they dial it over wss.
+      PERBYTE_HUB_RPC: http://127.0.0.1:8237
+      PERBYTE_HUB_WSS_ADDR: ${PERBYTE_HUB_WSS_ADDR:-}
+      PERBYTE_CHANNEL_FUNDING_CKB: ${PERBYTE_CHANNEL_FUNDING_CKB:-500}
+      PERBYTE_HUB_FEE_PPM: ${PERBYTE_HUB_FEE_PPM:-1000}
+      # Optional testnet sponsorship of new sharers' channel deposits (key file inside the data volume).
+      PERBYTE_SPONSOR_KEY_FILE: ${PERBYTE_SPONSOR_KEY_FILE:-}
+      PERBYTE_SPONSOR_CKB: ${PERBYTE_SPONSOR_CKB:-200}
+      PERBYTE_SPONSOR_DAILY_CAP: ${PERBYTE_SPONSOR_DAILY_CAP:-20}
+      # Tunnels arrive through Caddy: the sharer's address is in X-Forwarded-For (used to verify its exit).
+      PERBYTE_TRUST_PROXY: "1"
     volumes:
       - gateway-data:/app/data
       - caddy-data:/certs:ro

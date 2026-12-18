@@ -2,6 +2,7 @@
 // meters bytes, enforces the sharer's rules (on/off, hours, daily cap) and the payment rule
 // (no service beyond paid ticks + credit; cut everything if payment stops).
 import type net from "node:net";
+import type { Readable } from "node:stream";
 import type WebSocket from "ws";
 import { FiberClient } from "@perbyte/fiber";
 import {
@@ -17,11 +18,12 @@ import {
   type SharingSettings,
 } from "@perbyte/protocol";
 import { BillingDesk, type BillingOptions } from "../billing.ts";
-import { RelayRefused, connectTcp, resolvePublic } from "../relay.ts";
+import { RelayRefused, connectTcp, resolvePublic, makePublicFetcher, type Fetcher } from "../relay.ts";
 
 /** Opens the outbound connection for a stream. Default: resolve, refuse private addresses, connect. */
 export type Dialer = (host: string, port: number) => Promise<net.Socket>;
 export const publicDialer: Dialer = async (host, port) => connectTcp(await resolvePublic(host), port);
+export const publicFetcher: Fetcher = makePublicFetcher();
 import { localDay, localHour, type AgentStore } from "../store.ts";
 import type { Logger } from "../log.ts";
 
@@ -36,12 +38,17 @@ const RULES_INTERVAL_MS = 1_000;
 interface Relay {
   id: number;
   socket: net.Socket | null;
+  /** Fetch jobs: the response body being streamed back (no bytes go the other way). */
+  body: Readable | null;
+  limit: number;
   activityId: number;
   bytes: number;
   queued: Buffer[];
   queuedBytes: number;
   host: string;
 }
+
+const source = (r: Relay): { pause(): unknown; resume(): unknown } | null => r.socket ?? r.body;
 
 export interface SessionStats {
   sessionId: string;
@@ -79,6 +86,7 @@ export class AgentSession {
     private readonly log: Logger,
     private readonly onChange: () => void,
     private readonly dial: Dialer = publicDialer,
+    private readonly fetcher: Fetcher = publicFetcher,
   ) {
     this.ledger = new SharerLedger({ tickBytes: terms.tickBytes, creditTicks: terms.creditTicks, cutoffMs: terms.cutoffMs }, { lookahead: terms.prepayTicks });
     this.billing = new BillingDesk(fiber, this.ledger, terms, sessionId, store, billingOpts, log);
@@ -120,8 +128,8 @@ export class AgentSession {
       this.reason = next;
       if (next && next !== "unpaid") this.cutAll(`sharing paused: ${next}`);
       for (const r of this.relays.values()) {
-        if (next) r.socket?.pause();
-        else { r.socket?.resume(); this.flushQueue(r); }
+        if (next) source(r)?.pause();
+        else { source(r)?.resume(); this.flushQueue(r); }
       }
       this.send({ type: "state", paused: next !== null, reason: next, bytesServed: this.ledger.bytesServed, ticksPaid: this.ledger.ticksPaid, settings: this.settings() });
       if (prev !== next) this.log.info({ from: prev, to: next }, next ? "paused" : "resumed");
@@ -151,7 +159,7 @@ export class AgentSession {
     if (this.relays.size >= s.maxStreams) return refuse("too many streams");
 
     const activityId = this.store.logOpen({ sessionId: this.sessionId, streamId, host, port, category, buyerRef });
-    const relay: Relay = { id: streamId, socket: null, activityId, bytes: 0, queued: [], queuedBytes: 0, host };
+    const relay: Relay = { id: streamId, socket: null, body: null, limit: Infinity, activityId, bytes: 0, queued: [], queuedBytes: 0, host };
     this.relays.set(streamId, relay);
     try {
       const socket = await this.dial(host, port);
@@ -173,6 +181,44 @@ export class AgentSession {
     }
   }
 
+  /** A fetch job: the agent makes the HTTPS request itself and streams the response back. */
+  async onFetch(streamId: number, url: string, category: Category, buyerRef: string, maxBytes: number) {
+    const s = this.settings();
+    const refuse = (reason: string) => this.send({ type: "open_failed", streamId, reason });
+    if (this.reason && (this.reason !== "unpaid" || this.ledger.shouldCut())) return refuse(`paused: ${this.reason}`);
+    if (s.blockedCategories.includes(category)) return refuse(`category ${category} blocked by sharer`);
+    if (this.relays.size >= s.maxStreams) return refuse("too many streams");
+    let host = "?";
+    try { host = new URL(url).hostname; } catch { return refuse("bad url"); }
+    const activityId = this.store.logOpen({ sessionId: this.sessionId, streamId, host, port: 443, category, buyerRef });
+    const relay: Relay = { id: streamId, socket: null, body: null, limit: maxBytes, activityId, bytes: 0, queued: [], queuedBytes: 0, host };
+    this.relays.set(streamId, relay);
+    try {
+      const res = await this.fetcher(url);
+      if (!this.relays.has(streamId) || this.closed) { res.body.destroy(); return; }
+      relay.body = res.body;
+      if (this.reason) res.body.pause();
+      this.send({ type: "fetch_head", streamId, status: res.status, finalUrl: res.finalUrl, contentType: res.contentType, headers: res.headers });
+      res.body.on("data", (buf: Buffer) => {
+        const room = relay.limit - relay.bytes;
+        if (buf.length >= room) {
+          if (room > 0) this.fromDestination(relay, buf.subarray(0, room));
+          this.finish(relay, "size limit reached", true);
+          return;
+        }
+        this.fromDestination(relay, buf);
+      });
+      res.body.on("end", () => this.finish(relay, "fetched", true));
+      res.body.on("error", () => this.finish(relay, "fetch error", true));
+      this.onChange();
+    } catch (err) {
+      const reason = err instanceof RelayRefused ? err.message : "fetch failed";
+      this.relays.delete(streamId);
+      this.store.logClose(activityId, 0, `refused: ${reason}`);
+      refuse(reason);
+    }
+  }
+
   private fromDestination(relay: Relay, buf: Buffer) {
     for (const part of chunk(buf)) {
       this.ws.send(encodeData(relay.id, part), { binary: true });
@@ -180,8 +226,8 @@ export class AgentSession {
     relay.bytes += buf.length;
     this.meter(buf.length);
     if (this.ws.bufferedAmount > 4 * 1024 * 1024) {
-      relay.socket?.pause();
-      const resume = () => (this.ws.bufferedAmount < 1024 * 1024 || this.closed ? (this.reason ? null : relay.socket?.resume()) : setTimeout(resume, 10));
+      source(relay)?.pause();
+      const resume = () => (this.ws.bufferedAmount < 1024 * 1024 || this.closed ? (this.reason ? null : source(relay)?.resume()) : setTimeout(resume, 10));
       setTimeout(resume, 10);
     }
   }
@@ -191,6 +237,7 @@ export class AgentSession {
     if (!d) return;
     const relay = this.relays.get(d.streamId);
     if (!relay) return;
+    if (relay.body || relay.limit !== Infinity) return; // fetch jobs carry no upload
     const payload = Buffer.from(d.payload.buffer, d.payload.byteOffset, d.payload.byteLength);
     if (this.reason || !relay.socket) {
       relay.queued.push(payload);
@@ -228,6 +275,7 @@ export class AgentSession {
     relay.queued = [];
     relay.queuedBytes = 0;
     relay.socket?.destroy();
+    relay.body?.destroy();
     this.store.logClose(relay.activityId, relay.bytes, outcome);
     if (notifyGateway) this.send({ type: "close", streamId: relay.id, reason: outcome });
     this.onChange();

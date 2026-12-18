@@ -12,6 +12,7 @@ COPY packages/protocol/package.json packages/protocol/
 COPY apps/gateway/package.json apps/gateway/
 COPY apps/sharer-agent/package.json apps/sharer-agent/
 COPY apps/web/package.json apps/web/
+COPY apps/sharer-extension/package.json apps/sharer-extension/
 RUN npm ci --no-audit --no-fund
 
 # ── Typecheck everything and build the web app ───────────────────────────────

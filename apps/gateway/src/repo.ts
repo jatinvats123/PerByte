@@ -225,4 +225,68 @@ export class Repo {
   closeStream(id: number, bytesUp: number, bytesDown: number, reason: string, now = Date.now()) {
     this.db.prepare("UPDATE streams SET closed_at = ?, bytes_up = ?, bytes_down = ?, close_reason = ? WHERE id = ?").run(now, bytesUp, bytesDown, reason, id);
   }
+
+  // ── Sponsorships (testnet deposits for new sharer nodes) ─────────────────────
+  sponsorshipsFor(pubkey: string): { status: string; tx_hash: string | null; created_at: number }[] {
+    return this.db.prepare("SELECT status, tx_hash, created_at FROM sponsorships WHERE pubkey = ? ORDER BY id DESC").all(pubkey) as never;
+  }
+
+  sponsoredSince(since: number): { count: number; amount: bigint } {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(CAST(amount AS INTEGER)), 0) AS a FROM sponsorships WHERE status != 'failed' AND created_at >= ?").get(since) as { n: number; a: number | bigint };
+    return { count: Number(r.n), amount: BigInt(r.a) };
+  }
+
+  recordSponsorship(s: { pubkey: string; lockArgs: string; amount: bigint; txHash: string | null; status: "sent" | "committed" | "failed"; error?: string }, now = Date.now()): number {
+    const r = this.db.prepare("INSERT INTO sponsorships (pubkey, lock_args, amount, tx_hash, status, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(s.pubkey, s.lockArgs, s.amount.toString(), s.txHash, s.status, s.error ?? null, now);
+    return Number(r.lastInsertRowid);
+  }
+
+  updateSponsorship(id: number, status: "committed" | "failed", error: string | null = null) {
+    this.db.prepare("UPDATE sponsorships SET status = ?, error = ? WHERE id = ?").run(status, error, id);
+  }
+
+  // ── Hub channels ───────────────────────────────────────────────────────────
+  upsertHubChannel(c: { pubkey: string; fundingTx: string | null; amount: bigint; state: string; detail?: string | null }, now = Date.now()) {
+    this.db.prepare(`INSERT INTO hub_channels (pubkey, funding_tx, amount, state, detail, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pubkey) DO UPDATE SET funding_tx = COALESCE(excluded.funding_tx, hub_channels.funding_tx), amount = excluded.amount,
+      state = excluded.state, detail = excluded.detail, updated_at = excluded.updated_at`)
+      .run(c.pubkey, c.fundingTx, c.amount.toString(), c.state, c.detail ?? null, now);
+  }
+
+  // ── LocalView ──────────────────────────────────────────────────────────────
+  recordLocalView(f: {
+    id: string; buyerId: string | null; visitor: string | null; url: string; finalUrl: string | null; country: string; sharer: string | null;
+    exitCountry: string | null; exitOrg: string | null; status: number | null; bytes: number; ms: number | null; cost: bigint; outcome: string;
+  }, now = Date.now()) {
+    this.db.prepare(`INSERT INTO localview_fetches (id, buyer_id, visitor, url, final_url, country, sharer, exit_country, exit_org, status, bytes, ms, cost, outcome, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(f.id, f.buyerId, f.visitor, f.url, f.finalUrl, f.country, f.sharer, f.exitCountry, f.exitOrg, f.status, f.bytes, f.ms, f.cost.toString(), f.outcome, now);
+  }
+
+  /** Bytes a sandbox visitor has fetched since `since` (rate limit for the free demo). */
+  localViewUsage(visitor: string, since: number): { fetches: number; bytes: number } {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM localview_fetches WHERE visitor = ? AND created_at >= ?").get(visitor, since) as { n: number; b: number };
+    return { fetches: Number(r.n), bytes: Number(r.b) };
+  }
+
+  localViewTotals(since: number): { fetches: number; bytes: number; cost: bigint } {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b, COALESCE(SUM(CAST(cost AS INTEGER)), 0) AS c FROM localview_fetches WHERE created_at >= ? AND outcome = 'ok'").get(since) as { n: number; b: number; c: number | bigint };
+    return { fetches: Number(r.n), bytes: Number(r.b), cost: BigInt(r.c) };
+  }
+
+  /** Successful payouts on a session since `since` (LocalView shows them as proof of payment). */
+  payoutsSince(sessionId: string, since: number, limit = 20): { payment_hash: string; amount: string; fee: string | null; latency_ms: number | null; settled_at: number | null }[] {
+    return this.db.prepare("SELECT payment_hash, amount, fee, latency_ms, settled_at FROM payouts WHERE session_id = ? AND status = 'success' AND created_at >= ? ORDER BY created_at LIMIT ?")
+      .all(sessionId, since, limit) as never;
+  }
+
+  /** The built-in buyer that LocalView's free sandbox bills to (the operator pays its sharers). */
+  ensureSandboxBuyer(now = Date.now()): string {
+    const id = "buyer_localview_sandbox";
+    this.db.prepare(`INSERT OR IGNORE INTO buyers (id, company, website, contact_name, contact_email, country, category, use_case, status, created_at, reviewed_at)
+      VALUES (?, 'LocalView sandbox', 'https://perbyte.local', 'PerByte operator', 'sandbox@perbyte.local', 'SG', 'market_research',
+      'Free LocalView demo fetches, paid for by the operator and capped per visitor.', 'approved', ?, ?)`).run(id, now, now);
+    return id;
+  }
 }

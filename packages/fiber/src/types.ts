@@ -192,7 +192,8 @@ export interface PaymentResult {
 
 export interface HopHint {
   pubkey: Pubkey;
-  channel_outpoint: OutPoint;
+  /** fnn 0.10 takes the outpoint as list_channels prints it: 0x + tx hash + u32 index (little-endian). */
+  channel_outpoint: Hex;
   fee_rate: Hex;
   tlc_expiry_delta: Hex;
 }

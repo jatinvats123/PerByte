@@ -3,7 +3,7 @@
 import type http from "node:http";
 import { EventEmitter } from "node:events";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
-import { PROTOCOL_VERSION, encodeMessage, parseAgentMessage, type Category, type PaymentTerms } from "@perbyte/protocol";
+import { PROTOCOL_VERSION, encodeMessage, parseAgentMessage, type Capability, type Category, type PaymentTerms } from "@perbyte/protocol";
 import type { Repo } from "../repo.ts";
 import { newId } from "../repo.ts";
 import type { Logger } from "../log.ts";
@@ -23,7 +23,7 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
   private readonly byPubkey = new Map<string, SharerSession>();
   private readonly heartbeat: NodeJS.Timeout;
 
-  constructor(private readonly repo: Repo, private readonly terms: PaymentTerms, private readonly log: Logger) {
+  constructor(private readonly repo: Repo, private readonly terms: PaymentTerms, private readonly log: Logger, private readonly opts: { trustProxy?: boolean } = {}) {
     super();
     this.heartbeat = setInterval(() => { for (const s of this.sessions.values()) s.heartbeat(); }, HEARTBEAT_MS);
     this.heartbeat.unref();
@@ -33,7 +33,11 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
   attach(server: http.Server, path = "/tunnel") {
     server.on("upgrade", (req, socket, head) => {
       if (new URL(req.url ?? "/", "http://x").pathname !== path) return;
-      this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnection(ws, req.socket.remoteAddress ?? "?"));
+      // Behind a reverse proxy (Caddy in production) the socket address is the proxy's; the sharer's
+      // real address is the last hop the proxy appended to X-Forwarded-For.
+      const forwarded = this.opts.trustProxy ? String(req.headers["x-forwarded-for"] ?? "").split(",").map((s) => s.trim()).filter(Boolean).pop() : undefined;
+      const remote = (forwarded ?? req.socket.remoteAddress ?? "?").replace(/^::ffff:/, "");
+      this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnection(ws, remote));
     });
   }
 
@@ -49,10 +53,11 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
    * Picks a sharer for a buyer stream: right country (if requested), not paused, accepting the
    * category, fewest active streams first.
    */
-  pick(category: Category, country?: string): SharerSession | null {
+  pick(category: Category, country?: string, capability: Capability = "connect"): SharerSession | null {
     let best: SharerSession | null = null;
     for (const s of this.sessions.values()) {
       if (country && s.country !== country) continue;
+      if (!s.can(capability)) continue;
       if (!s.accepts(category)) continue;
       if (!best || (best.busy && !s.busy) || (best.busy === s.busy && s.activeStreams < best.activeStreams)) best = s;
     }
@@ -77,6 +82,7 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
       const m = parsed.value;
       switch (m.type) {
         case "opened": return session.onOpened(m.streamId);
+        case "fetch_head": return session.onFetchHead(m.streamId, { status: m.status, finalUrl: m.finalUrl, contentType: m.contentType, headers: m.headers });
         case "open_failed": return session.onOpenFailed(m.streamId, m.reason);
         case "close": return session.onRemoteClose(m.streamId, m.reason);
         case "state": return session.onState(m.paused, m.reason, m.settings);
@@ -116,7 +122,12 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
     this.byPubkey.get(pubkey)?.terminate("replaced by a new connection");
 
     const id = newId("ses");
-    const session = new SharerSession(id, pubkey, hello.country, hello.settings, this.terms, ws, this.log.child({ session: id }));
+    const session = new SharerSession(id, pubkey, hello.country, hello.settings, this.terms, ws, this.log.child({ session: id }), {
+      capabilities: hello.capabilities,
+      client: hello.client,
+      remoteIp: remote,
+      wallet: hello.wallet,
+    });
     this.repo.startSession(id, pubkey, hello.country);
     this.repo.touchSharer(pubkey);
     this.sessions.set(id, session);
@@ -129,7 +140,7 @@ export class TunnelServer extends EventEmitter<TunnelEvents> {
       this.log.info({ session: id, reason, bytes: session.observedBytes }, "sharer session ended");
     });
     session.send({ type: "welcome", protocol: PROTOCOL_VERSION, sessionId: id, terms: this.terms });
-    this.log.info({ session: id, sharer: pubkey.slice(0, 12), country: hello.country, agent: hello.agentVersion }, "sharer connected");
+    this.log.info({ session: id, sharer: pubkey.slice(0, 12), country: hello.country, agent: hello.agentVersion, client: hello.client, capabilities: hello.capabilities }, "sharer connected");
     this.emit("session", session);
     return session;
   }

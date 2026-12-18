@@ -15,8 +15,16 @@
 		Referrer-Policy "strict-origin-when-cross-origin"
 		X-Frame-Options "DENY"
 		# The sharer dashboard talks to the visitor's own agent on loopback (127.0.0.1:7777).
-		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://127.0.0.1:7777 http://localhost:7777; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://127.0.0.1:7777 http://localhost:7777; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		-Server
+	}
+
+	# LocalView page previews carry their own, stricter policy (set by the gateway): no scripts,
+	# images and styles from https only, framable by this site alone.
+	@preview path /api/localview/view/*
+	header @preview {
+		Content-Security-Policy "default-src 'none'; img-src https: data:; style-src https: 'unsafe-inline'; font-src https: data:; media-src https:; sandbox; frame-ancestors 'self'"
+		X-Frame-Options "SAMEORIGIN"
 	}
 
 	# Gateway API, health check and the sharer agents' WebSocket tunnel.
@@ -33,4 +41,10 @@
 		try_files {path} /index.html
 		file_server
 	}
+}
+
+# Browser sharers' Fiber nodes (fiber-js) reach the hub over wss. Caddy terminates TLS and passes the
+# WebSocket to the hub's ws listener. Announce it as /dns4/fiber.<domain>/tcp/443/wss/p2p/<hub peer id>.
+fiber.{$PERBYTE_DOMAIN} {
+	reverse_proxy node:8239
 }

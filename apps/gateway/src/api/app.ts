@@ -10,6 +10,10 @@ import type { Logger } from "../log.ts";
 import type { BuyerRow } from "../repo.ts";
 import type { TopupDesk } from "../topups.ts";
 import type { Paymaster } from "../paymaster.ts";
+import { getConnInfo } from "@hono/node-server/conninfo";
+import crypto from "node:crypto";
+import { LocalViewError, type LocalView } from "../localview.ts";
+import { maskIp, networkName } from "../exit.ts";
 
 export interface ApiDeps {
   config: GatewayConfig;
@@ -18,13 +22,19 @@ export interface ApiDeps {
   fiber: Pick<FiberClient, "nodeInfo" | "listChannels">;
   topups: TopupDesk;
   paymaster: Paymaster;
+  localview?: LocalView;
   log: Logger;
 }
+
 
 const pubkeyHex = z.string().regex(/^(0x)?[0-9a-fA-F]{66}$/).transform((s) => s.replace(/^0x/, "").toLowerCase());
 const country = z.string().regex(/^[A-Za-z]{2}$/).transform((s) => s.toUpperCase());
 
 const RegisterSharer = z.object({ fiberPubkey: pubkeyHex, country });
+const LocalViewFetch = z.object({
+  url: z.string().trim().max(2048),
+  country,
+});
 
 const BuyerSignup = z.object({
   company: z.string().trim().min(2).max(120),
@@ -54,7 +64,17 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<{ ok: true; da
   return { ok: true, data: r.data };
 }
 
-export function createApi({ config, repo, tunnels, fiber, topups, paymaster, log }: ApiDeps) {
+export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, log }: ApiDeps) {
+  // Sandbox visitors are told apart by a salted hash of their address (never stored in clear).
+  const visitorSalt = crypto.randomBytes(16).toString("hex");
+  const visitorOf = (c: Context): string => {
+    const fwd = config.trustProxy ? (c.req.header("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean).pop() : undefined;
+    let ip = fwd;
+    if (!ip) {
+      try { ip = getConnInfo(c).remote.address; } catch { ip = "unknown"; }
+    }
+    return crypto.createHash("sha256").update(visitorSalt + (ip ?? "unknown")).digest("hex").slice(0, 32);
+  };
   const app = new Hono();
   app.use("/api/*", cors({ origin: config.api.corsOrigins, allowHeaders: ["Content-Type", "Authorization"], allowMethods: ["GET", "POST", "PUT", "DELETE"] }));
   app.onError((err, c) => {
@@ -91,7 +111,64 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, log
       proxy: config.proxy.public,
       /** Where a new sharer's Fiber node should connect (null in local development). */
       hub: config.hub.publicAddr,
+      /** Where a browser sharer's in-extension Fiber node connects (wss). */
+      hubWss: config.hub.wssAddr,
+      sharers: sessions.map((s) => ({
+        country: s.country,
+        declaredCountry: s.declaredCountry,
+        network: networkName(s.exit?.org ?? null),
+        verified: s.exit?.verified ?? false,
+        client: s.info.client,
+        capabilities: s.info.capabilities,
+        liquidity: s.liquidity,
+        paused: s.paused,
+      })),
     });
+  });
+
+  // ── LocalView ────────────────────────────────────────────────────────────
+  app.get("/api/localview/countries", (c) => {
+    if (!localview) return c.json({ error: "not_enabled" }, 404);
+    return c.json({ countries: localview.countries(), pricePerMiB: config.pricing.buyerPricePerMiB.toString(), maxBytes: config.localview.maxBytes });
+  });
+  app.post("/api/localview/fetch", async (c) => {
+    if (!localview) return c.json({ error: "not_enabled" }, 404);
+    const b = await body(c, LocalViewFetch);
+    if (!b.ok) return b.res;
+    // With a buyer API key the fetch is billed to that buyer; without one it uses the free sandbox.
+    const auth = c.req.header("authorization");
+    let buyerRow: BuyerRow | null = null;
+    if (auth) {
+      const key = /^Bearer\s+(\S+)$/i.exec(auth)?.[1];
+      buyerRow = key ? repo.buyerByApiKey(key) : null;
+      if (!buyerRow || buyerRow.status !== "approved") return c.json({ error: "unauthorized" }, 401);
+    }
+    try {
+      const r = await localview.fetch({ url: b.data.url, country: b.data.country, buyer: buyerRow, visitor: visitorOf(c) });
+      return c.json(r);
+    } catch (err) {
+      if (err instanceof LocalViewError) return c.json({ error: err.code, message: err.message }, err.status);
+      throw err;
+    }
+  });
+  // The fetched page, for the website's preview frame. Its own CSP: no scripts (sandbox), no
+  // connections, only images, styles and fonts from https. Framing is limited to this site.
+  app.get("/api/localview/view/:id", (c) => {
+    if (!localview) return c.text("not found", 404);
+    const p = localview.preview(c.req.param("id"), c.req.query("raw") === "1");
+    if (!p) return c.text("This preview has expired. Fetch the page again.", 404);
+    c.header("Content-Type", p.contentType);
+    c.header("Content-Security-Policy", "default-src 'none'; img-src https: data:; style-src https: 'unsafe-inline'; font-src https: data:; media-src https:; sandbox; frame-ancestors 'self'");
+    c.header("X-Frame-Options", "SAMEORIGIN");
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    c.header("Cache-Control", "private, max-age=1800");
+    return c.body(p.body);
+  });
+  app.get("/api/localview/usage", (c) => {
+    if (!localview) return c.json({ error: "not_enabled" }, 404);
+    const used = repo.localViewUsage(visitorOf(c), Date.now() - 86_400_000);
+    return c.json({ ...used, limits: { fetches: config.localview.sandboxFetchesPerDay, bytes: config.localview.sandboxBytesPerDay } });
   });
 
   // ── Sharers ──────────────────────────────────────────────────────────────

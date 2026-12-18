@@ -91,3 +91,27 @@ export function isPrivateAddress(ip: string): boolean {
   // fc00::/7 unique-local, fe80::/10 link-local, ff00::/8 multicast, 2001:db8::/32 documentation
   return /^(fc|fd|fe[89ab]|ff)/.test(v6) || v6.startsWith("2001:db8:");
 }
+
+const LOCAL_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home", ".arpa", ".corp", ".home.arpa"];
+
+/**
+ * Checks a URL for a fetch job, on every side (gateway, desktop agent, browser extension).
+ * Only https on the default port, to a public DNS name: no IP literals, no localhost or LAN names,
+ * no credentials in the URL. Returns the normalized host, or the reason it is refused.
+ */
+export function checkFetchUrl(raw: string): { ok: true; url: URL; host: string } | { ok: false; reason: string } {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ok: false, reason: "not a valid URL" };
+  }
+  if (url.protocol !== "https:") return { ok: false, reason: "only https:// URLs can be fetched" };
+  if (url.username || url.password) return { ok: false, reason: "URLs with credentials are not allowed" };
+  if (url.port && url.port !== "443") return { ok: false, reason: "only the default https port is allowed" };
+  const host = normalizeHost(url.hostname.replace(/^\[|\]$/g, ""));
+  if (!host) return { ok: false, reason: "invalid host" };
+  if (isIpLiteral(host)) return { ok: false, reason: "IP destinations are not allowed" };
+  if (host === "localhost" || LOCAL_SUFFIXES.some((s) => host.endsWith(s))) return { ok: false, reason: "local network names are not allowed" };
+  return { ok: true, url, host };
+}
