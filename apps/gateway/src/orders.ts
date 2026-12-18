@@ -391,12 +391,18 @@ export class OrderDesk {
   }
 
   /** Accepts an inbound channel on the hub if the hub does not auto-accept channels of that size. */
-  async acceptInboundChannel(temporaryChannelId: Hash256, fundingAmountHex = "0x0"): Promise<{ channelId: string }> {
+  async acceptInboundChannel(temporaryChannelId: Hash256, fundingAmountHex?: string): Promise<{ channelId: string }> {
     if (!this.hub?.acceptChannel) {
       throw new OrderError("hub_unavailable", "Hub RPC does not support manual channel acceptance on this gateway.", 503);
     }
     try {
-      const { channel_id } = await this.hub.acceptChannel({ temporary_channel_id: temporaryChannelId, funding_amount: fundingAmountHex as `0x${string}` });
+      let amount = fundingAmountHex;
+      if (!amount) {
+        const info = await this.hub.nodeInfo().catch(() => null);
+        // fnn requires the acceptor to reserve ~99 CKB for closing output capacity.
+        amount = info?.auto_accept_channel_ckb_funding_amount ?? "0x24e160300";
+      }
+      const { channel_id } = await this.hub.acceptChannel({ temporary_channel_id: temporaryChannelId, funding_amount: amount as `0x${string}` });
       return { channelId: channel_id };
     } catch (err) {
       throw new OrderError("accept_failed", `Hub could not accept channel: ${(err as Error).message}`, 502);
