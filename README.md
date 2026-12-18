@@ -110,7 +110,7 @@ sequenceDiagram
 - fnn saves failed hops to disk. A failed hop into a private channel left a 0.01 CKB payment unroutable for about 7 hours, and no RPC clears it. That's why we added the trampoline fallback.
 - fnn force-closes a channel when the peer doesn't answer a channel message within 30 seconds. A browser that closes mid-update loses its channel this way.
 
-## What works and what doesn't yet
+## Testnet Status
 
 | Feature | Status |
 |---|---|
