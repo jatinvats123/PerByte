@@ -24,7 +24,7 @@ You need nothing installed for steps 1 to 3.
 
 1. **See a page from a home connection in India.** Open [LocalView](https://52-65-209-103.sslip.io/localview), click the **Wikipedia** preset, keep **India** selected and press **Fetch**. You get the page as that connection saw it (scripts off), the exit the gateway checked, the time to first byte, the size and the cost. The free sandbox is paid by us (30 fetches a day per visitor, public sites only).
    - The India sharer is our own home connection, so it's online when we are. When no sharer is online, LocalView shows recent recorded fetches, labelled **Recorded**.
-   - **Payouts to this sharer are failing right now.** The hub force-closed its channel on 17 Dec (see [Known limitations](#known-limitations)), so it relays on its 1 MiB of credit and isn't paid. The 479 payments that did settle are on the Receipts page.
+   - **Payouts to this sharer are failing right now.** The hub force-closed its channel on 17 Dec, so it relays on its 1 MiB of credit and isn't paid. The 479 payments that did settle are on the Receipts page.
 2. **Check that sharers really got paid.** Open [Receipts](https://52-65-209-103.sslip.io/live) and press **Verify in this browser**. Your browser hashes every preimage and compares each day's Merkle root with the cell on CKB. On 18 Dec it showed 479 of 479 preimages valid and 4 of 4 roots matching.
 3. **See how the pilot is doing, failures included.** [Network](https://52-65-209-103.sslip.io/network) judges four hypotheses live from the gateway's own records. One of them is failing, and we explain why [below](#proof-and-numbers).
 4. **Share your own connection (optional, about 5 minutes).** Download the [extension zip](https://52-65-209-103.sslip.io/downloads/perbyte-sharer-extension.zip), unzip it, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and pick the folder. Switch sharing on in the popup. A Fiber node starts inside Chrome, we sponsor a one-time testnet deposit, and our hub opens a 500 CKB channel to you. On our live runs that took 84 to 141 seconds. After that you're paid per MiB for anything relayed through you.
@@ -108,7 +108,7 @@ sequenceDiagram
 **Things fnn 0.10.1 taught us** (details in [docs/TECHNICAL.md](docs/TECHNICAL.md)):
 - Hop hints only work on invoices made with `allow_trampoline_routing: true`.
 - fnn saves failed hops to disk. A failed hop into a private channel left a 0.01 CKB payment unroutable for about 7 hours, and no RPC clears it. That's why we added the trampoline fallback.
-- fnn force-closes a channel when the peer doesn't answer a channel message within 30 seconds. A browser that closes mid-update loses its channel this way. See [Known limitations](#known-limitations).
+- fnn force-closes a channel when the peer doesn't answer a channel message within 30 seconds. A browser that closes mid-update loses its channel this way.
 
 ## What works and what doesn't yet
 
@@ -337,18 +337,6 @@ evidence/             on-chain transactions and live runs
 ```
 
 Stack: fnn 0.10.1, `@nervosnetwork/fiber-js` 0.10.1, `@ckb-ccc/core` 1.25.0, Node 24 with TypeScript, Hono, WebSockets and SQLite, React 19, Docker and Caddy.
-
-## Known limitations
-
-- **Testnet only.** No mainnet run yet.
-- **The hub force-closes channels.** fnn 0.10.1 closes a channel by force when the peer doesn't answer within 30 seconds, so a browser that closes mid-update loses its channel. The sharer's balance is paid out on chain after a delay, but until then they can't be paid, and we sponsor each node only once. This happened to our desktop sharer on 17 Dec and to both test browsers on 18 Dec.
-- **One hub, in Sydney.** It's a single point of failure and too far from India, which is why H1 fails.
-- **No outside users yet.** The counted sharer is ours. The network can show distinct nodes, channels and networks, but it can't prove they're different people.
-- **Extension install** needs Chrome's Developer mode. It isn't in the Chrome Web Store yet.
-- **Browser node keys** live in extension storage (exportable) and the browser node runs no watchtower, so sharers should cash out from time to time.
-- **LAN guard.** The extension refuses names that resolve to private addresses, but it can't see intermediate redirect hops or stop DNS rebinding. Reviewed buyers and allowlists make up for that.
-- **Compressed pages** restart on failover instead of resuming, because byte offsets differ between two browsers.
-- **Exit-country checks** depend on a third-party IP database.
 
 ## Roadmap
 
