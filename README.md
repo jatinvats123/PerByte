@@ -112,21 +112,13 @@ sequenceDiagram
 
 ## What works and what doesn't yet
 
-| | Status |
+| Feature | Status |
 |---|---|
-| Per-MiB Fiber payments, gateway → hub → home sharer, to a desktop node and to the in-browser node | Worked live on testnet (479 receipts). Our desktop sharer has been unpaid since the hub force-closed its channel on 17 Dec |
-| Sharer cuts traffic when not paid (never more than about 1 MiB unpaid) | Working, measured live (H2) |
-| Zero-setup browser sharer: sponsored deposit, hub opens the channel | Working live, 84 to 141 s to ready |
-| LocalView with verified exit country | Working live |
-| Failover: a download moves to another sharer if one drops | Working live with two browsers in India |
-| Business sign-up, review, API keys, Fiber top-ups, HTTPS proxy with allowlists | Working |
-| Rulebook cells and receipt roots on CKB, plus `npm run verify` | Working live |
-| Recorded LocalView fetches when no sharer is online | Working |
-| Buyer pays from own Fiber wallet with hold invoices | Built and deployed, tested offline, **no full live run yet** |
-| Withdraw from the extension (cooperative channel close) | Built, **not yet shown on chain** |
-| Free LocalView sandbox | Real Fiber payments to the sharer, but **we pay for them**, not the visitor |
-| Prepaid buyer balance | **Custodial**: held by the gateway (the hold-invoice wallet above is the fix) |
-| Prices | **Testnet prices**: 0.01 CKB per MiB to sharers, 0.03 CKB per MiB from buyers |
+| Fiber payments | Desktop and browser sharers received live per-MiB testnet payments. On 18 Dec, [479 receipts passed verification and all 4 roots matched CKB](#proof-and-numbers). |
+| LocalView and failover | Exit country verified. A live download finished through a second browser sharer in India after the first dropped. |
+| Desktop payout limitation | The hub force-closed our desktop sharer's channel on 17 Dec. **No payouts to that sharer settled** in the [18 Dec rerun](docs/pilot.md#rerun-after-the-paymaster-changes-18-dec-2026-1425-utc). |
+| Free LocalView demo | The team funds live testnet payouts. When no sharer is online, LocalView shows past fetches labeled **Recorded**. |
+| Buyer wallet and Withdraw | The buyer wallet passed offline tests and still needs a full live run. Extension Withdraw has yet to complete a cooperative close on chain. |
 
 ## Proof and numbers
 
