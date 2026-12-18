@@ -81,3 +81,27 @@ The paymaster also holds a browser sharer's invoices until its channel is ready,
 - **Keys.** The node keys sit in the extension's localStorage (exportable). They are not derived from a passkey.
 - **No watchtower.** The browser node runs none and uses fnn's default `commitment_delay_epoch`. Sharers should cash out from time to time.
 - **Exit verification** uses a third-party IP database (ipinfo.io by default).
+
+## Buyer Fiber wallet ("pay only for the bytes you get", testnet)
+
+When `PERBYTE_BUYER_WALLET=1` is set on the gateway (off by default, testnet only), `/localview` offers a third payment mode alongside the free sandbox and prepaid buyer accounts: paying per MiB directly from an in-browser Fiber wallet (`apps/web/wallet/entry.ts`, bundled by esbuild into `public/wallet/wallet.js` and lazy-loaded on click so Vite never processes `fiber-js`).
+
+- **How it works:**
+  1. The site sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` (and `/api/localview/view/*` sends matching `COEP: credentialless` / `CORP: same-origin`) so `fiber-js` has `SharedArrayBuffer` and WebAssembly without breaking LocalView preview iframes.
+  2. Clicking **Pay with my own Fiber wallet (testnet)** creates a random testnet keypair in `localStorage` (exportable as JSON backup), starts `fiber-js` under a separate `/perbyte-buyer` IndexedDB store, requests testnet CKB once per visitor/day via `POST /api/wallet/fund`, connects to the hub over `hubWss`, and opens a private testnet channel to `hubPubkey` (falling back to `POST /api/wallet/accept` if the hub does not auto-accept).
+  3. Before fetching a sandbox-list URL, `POST /api/localview/order` creates `ceil(maxBytes / 1 MiB)` **hold invoices** per country (`new_invoice` with `payment_hash` and no `payment_preimage`, 2 min expiry). The wallet pays them using `trampoline_hops: [hubPubkey]` (with `hop_hints` fallback); held payments remain `Inflight`.
+  4. `POST /api/localview/order/:id/run` verifies every invoice is `Received`, runs `LocalView.fetch` in `"wallet"` mode (sharers are still paid per MiB by the paymaster), calls `settle_invoice` for the first `min(N, ceil(bytes / 1 MiB))` chunks, and calls `cancel_invoice` on the rest so unused MiB refund immediately. A failed fetch cancels all locked invoices, and a background sweeper cancels any unrun order after 60 s.
+  5. The UI shows each chunk's state (`Locked → Paid` or `Locked → Refunded`), payment hash, preimage, and a browser **Verify** button checking `sha256(preimage) == paymentHash`.
+
+- **Environment variables (gateway):**
+  - `PERBYTE_BUYER_WALLET` (`0` by default; `1` enables the feature on testnet and refuses mainnet `Fibb`)
+  - `PERBYTE_BUYER_WALLET_FUND_CKB` (default `500`, testnet CKB sent once per visitor/day by `POST /api/wallet/fund`)
+  - `PERBYTE_BUYER_WALLET_CHANNEL_CKB` (default `300`, size of the buyer→hub private channel)
+  - `PERBYTE_BUYER_WALLET_DAILY_CAP` (default `20`, global daily cap on sponsored buyer wallet fundings)
+  - `PERBYTE_BUYER_WALLET_ORDERS_PER_HOUR` (default `30`, per-visitor order rate limit)
+  - `PERBYTE_BUYER_WALLET_SWEEP_MS` (default `60000`, cancels unrun orders after this delay)
+
+- **Not done yet:**
+  - Live browser-to-hub E2E run on public Fiber testnet confirming real `fnn` 0.10.1 trampoline hold-invoice settlement and cancellation latency from a fresh Chrome profile (unit/integration tests cover the full gateway hold-invoice flow with `FakeFiberNetwork`, and the browser build + COOP/COEP isolation + lazy wallet load are verified locally).
+  - In-UI cash-out button to cooperatively close the buyer's channel back to a chosen testnet CKB address, and key import / passkey backup.
+
