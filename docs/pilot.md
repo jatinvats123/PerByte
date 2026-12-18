@@ -117,7 +117,7 @@ These runs came after the gateway restart at 12:33 UTC that put the one-tick-at-
 - The popup's Withdraw button switched sharing off and asked A's node to close cooperatively (0.58 CKB in the channel).
 - The hub refused ("Invalid V2 shutdown state"): it had already force-closed that channel, above. No cooperative close transaction exists.
 - A new channel for A did not open. A has 0 free CKB on chain, because its sponsored deposit is locked in the force-closed channel until it settles (about one epoch, around 4 h), and the gateway sponsors each node only once.
-- **Two gateway bugs found on the way, fixed offline (not deployed):**
+- **Two gateway bugs found on the way, fixed and deployed later on 18 Dec (not yet hit on the live network):**
   - The hub could be asked to open a channel before the browser's node finished its handshake ("feature not found, waiting for peer to send Init message"). The gateway now retries.
   - A browser that reconnected while its channel was opening never got channel setup for its new session. It now waits for the earlier attempt and then checks again.
   - Both are covered in `apps/gateway/test/localview.test.ts`.

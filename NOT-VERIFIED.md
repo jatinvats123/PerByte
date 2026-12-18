@@ -26,7 +26,7 @@ PerByte runs on CKB testnet and Fiber testnet. This page separates what has been
 - **Retention (H4).** It can't be judged until the first sharers reach day 7 (24 Dec 2026).
 - **Withdraw.** The extension's "Withdraw my earnings" (cooperative channel close to a testnet address) is built, but no run has closed a channel yet. On 18 Dec the button worked in browser A's popup, but the hub had already force-closed that channel (see below), so the cooperative close was refused. A new channel could not open, because A's deposit is locked in the force-close. See [pilot.md](docs/pilot.md#rerun-after-the-paymaster-changes-18-dec-2026-1425-utc).
 - **One tick at a time** has been live since 18 Dec 12:33 UTC. Its effect on H1 is not measured yet: the counted sharer has had no successful payout since then.
-- **Not yet live:** a retry when the hub opens a channel before the browser's node has finished its handshake, and channel setup for a browser that reconnects while its channel is still opening. Both are tested offline only.
+- **Deployed, not yet exercised live:** a retry when the hub opens a channel before the browser's node has finished its handshake, and channel setup for a browser that reconnects while its channel is still opening. Both went live on 18 Dec and are covered by offline tests; no live run has hit either case since.
 
 ## Known failure: the hub force-closes channels
 
