@@ -164,7 +164,10 @@ export function LocalView() {
   }, [recentFetches]);
 
   const toggle = (c: string) =>
-    setPicked((p) => (p.includes(c) ? p.filter((x) => x !== c) : [...p.filter((x) => available.some((a) => a.country === x)), c].slice(-2)));
+    setPicked((p) => {
+      const base = p.length ? p.filter((x) => available.some((a) => a.country === x)) : effective;
+      return base.includes(c) ? base.filter((x) => x !== c) : [...base, c].slice(-2);
+    });
 
   async function run(e?: FormEvent) {
     e?.preventDefault();
