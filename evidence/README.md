@@ -1,6 +1,6 @@
 # Evidence
 
-On-chain records and test runs behind the claims in [`NOT-VERIFIED.md`](../NOT-VERIFIED.md). All transactions are on CKB testnet ([explorer](https://testnet.explorer.nervos.org)).
+On-chain records and test runs for PerByte. All transactions are on CKB testnet ([explorer](https://testnet.explorer.nervos.org)).
 
 ## On chain
 

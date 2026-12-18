@@ -128,8 +128,6 @@ sequenceDiagram
 | Prepaid buyer balance | **Custodial**: held by the gateway (the hold-invoice wallet above is the fix) |
 | Prices | **Testnet prices**: 0.01 CKB per MiB to sharers, 0.03 CKB per MiB from buyers |
 
-The full list, with sources for each claim, is in [NOT-VERIFIED.md](NOT-VERIFIED.md).
-
 ## Proof and numbers
 
 Read from the live gateway on 18 Dec 2026. Automated test sharers are left out of the pilot numbers.
@@ -362,5 +360,4 @@ We'd still like to add someone for growth and partnerships, to reach sharers and
 - [docs/browser-sharer-and-localview.md](docs/browser-sharer-and-localview.md): fetch jobs, zero-setup liquidity, sharer safety, the buyer wallet
 - [docs/receipts-and-rulebooks.md](docs/receipts-and-rulebooks.md): cell layouts, Merkle receipts, verification
 - [docs/pilot.md](docs/pilot.md): reliability scoring, failover and every live run
-- [NOT-VERIFIED.md](NOT-VERIFIED.md): what is real, limited or unproven
 - [evidence/](evidence/README.md): on-chain transactions
