@@ -1,6 +1,7 @@
 // Runs the Fiber node inside the extension (fiber-js, WASM) and keeps it connected to the hub.
 import { Fiber } from "@nervosnetwork/fiber-js";
 import { ccc } from "@ckb-ccc/core";
+import { RULEBOOK_MAGIC_HEX } from "@perbyte/protocol/rulebook";
 
 const hexToBytes = (h: string) => Uint8Array.from(h.replace(/^0x/, "").match(/../g)!.map((b) => parseInt(b, 16)));
 const bytesToHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -41,6 +42,45 @@ export class FiberHost {
     const info = await this.fiber.nodeInfo();
     this.pubkey = String(info.pubkey).replace(/^0x/, "").toLowerCase();
     this.log(`Fiber node started (${String(info.version)})`);
+  }
+
+  private script(): ccc.Script {
+    if (!this.lock) throw new Error("node not started");
+    return ccc.Script.from({ codeHash: this.lock.code_hash, hashType: this.lock.hash_type, args: this.lock.args });
+  }
+
+  /** This sharer's live rulebook cells (normally one), newest first. */
+  async rulebookCells(): Promise<{ outPoint: string; data: string; capacity: bigint; cell: ccc.Cell }[]> {
+    const out = [];
+    for await (const cell of this.client.findCells({ script: this.script(), scriptType: "lock", scriptSearchMode: "exact", filter: { outputData: RULEBOOK_MAGIC_HEX, outputDataSearchMode: "prefix" }, withData: true }, "desc", 10)) {
+      out.push({ outPoint: `${cell.outPoint.txHash}:${Number(cell.outPoint.index)}`, data: cell.outputData, capacity: cell.cellOutput.capacity, cell });
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  /**
+   * Writes `data` as this sharer's rulebook cell under its own key, replacing any earlier one.
+   * Change goes to a plain cell when there is enough for one, else into the rulebook cell itself.
+   */
+  async publishRulebook(data: string): Promise<string> {
+    const signer = new ccc.SignerCkbPrivateKey(this.client, "0x" + this.keys.ckbKey);
+    const old = await this.rulebookCells();
+    const build = () => {
+      const tx = ccc.Transaction.from({ outputs: [{ lock: this.script() }], outputsData: [data] });
+      for (const c of old) tx.addInput({ previousOutput: c.cell.outPoint });
+      return tx;
+    };
+    let tx = build();
+    try {
+      await tx.completeInputsByCapacity(signer);
+      await tx.completeFeeBy(signer, 1000);
+    } catch {
+      tx = build();
+      await tx.completeInputsByCapacity(signer);
+      await tx.completeFeeChangeToOutput(signer, 0, 1000);
+    }
+    return signer.sendTransaction(tx);
   }
 
   async onchainShannons(): Promise<bigint | null> {

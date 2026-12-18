@@ -109,7 +109,7 @@ export function createProxyServer(deps: { repo: Repo; tunnels: TunnelServer; log
       return stream.destroy();
     }
 
-    const streamRowId = repo.openStream({ sessionId: session.id, buyerId: buyer.id, host, port, category });
+    const streamRowId = repo.openStream({ sessionId: session.id, buyerId: buyer.id, host, port, category, sharerPubkey: session.pubkey, rulebook: session.rulebook?.outPoint ?? null });
     hooks.opened?.({ buyer, sessionId: session.id, stream, host, port, streamRowId });
     log.debug({ buyer: buyer.id, host, port, session: session.id }, "stream opened");
 

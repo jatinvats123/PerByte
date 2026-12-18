@@ -290,7 +290,7 @@ test("a browser sharer gets a sponsored deposit and a hub channel before any tra
   hub.peers.add(pubkey); // the extension's node dials the hub
   await until(() => b.liquidity.includes("ready"), "channel ready", 5_000);
   assert.deepEqual(b.liquidity.filter((s, i, a) => a.indexOf(s) === i), ["checking", "waiting_peer", "sponsoring", "opening", "ready"]);
-  assert.deepEqual(sponsor.sent, [String(200n * 100_000_000n)], "one 200 CKB deposit");
+  assert.deepEqual(sponsor.sent, [String(300n * 100_000_000n)], "one 300 CKB deposit (channel accept + rulebook cell)");
   assert.equal(hub.opened.length, 1);
   assert.equal(hub.opened[0]!.funding_amount, "0x" + (300n * 100_000_000n).toString(16));
   assert.equal(hub.opened[0]!.public, false);

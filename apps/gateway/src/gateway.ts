@@ -18,7 +18,10 @@ import { TopupDesk } from "./topups.ts";
 import { ExitVerifier } from "./exit.ts";
 import { LiquidityDesk, DEFAULT_LIQUIDITY, type HubNode, type Sponsor } from "./liquidity.ts";
 import { LocalView, DEFAULT_SANDBOX_HOSTS } from "./localview.ts";
-import { loadSponsor } from "./sponsor.ts";
+import { loadOperatorWallet } from "./sponsor.ts";
+import { chainRulebookFinder, makeClient, type AnchorWriter, type RulebookFinder } from "./chain.ts";
+import { RulebookDesk } from "./rulebooks.ts";
+import { ReceiptBook } from "./receipts.ts";
 
 export type GatewayNode = Pick<FiberClient, "nodeInfo" | "listChannels" | "parseInvoice" | "sendPayment" | "getPayment" | "newInvoice" | "getInvoice">;
 
@@ -32,6 +35,8 @@ export interface Gateway {
   topups: TopupDesk;
   localview: LocalView;
   liquidity: LiquidityDesk | null;
+  rulebooks: RulebookDesk | null;
+  receipts: ReceiptBook;
   apiServer: http.Server;
   proxyServer: http.Server;
   apiPort: number;
@@ -55,6 +60,12 @@ export interface GatewayExtras {
   hub?: HubNode;
   sponsor?: Sponsor | null;
   exitLookup?: typeof fetch;
+  /** Where rulebook cells are read; null turns rulebooks off. Default: CKB testnet when enabled in config. */
+  rulebookFinder?: RulebookFinder | null;
+  rulebookRefreshMs?: number;
+  /** Where receipt roots are anchored; null = never. Default: the operator wallet, if configured. */
+  anchorWriter?: AnchorWriter | null;
+  backfillEveryMs?: number;
   liquidity?: Partial<typeof DEFAULT_LIQUIDITY>;
   localviewSettleMs?: number;
 }
@@ -80,10 +91,20 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
     });
   });
 
-  let sponsor = opts.sponsor ?? null;
-  if (sponsor === null && opts.sponsor === undefined && config.liquidity.sponsorKeyFile) {
-    sponsor = loadSponsor(config.liquidity.sponsorKeyFile, config.liquidity.ckbRpc);
-  }
+  const wallet = config.liquidity.sponsorKeyFile && (opts.sponsor === undefined || opts.anchorWriter === undefined)
+    ? loadOperatorWallet(config.liquidity.sponsorKeyFile, config.liquidity.ckbRpc)
+    : null;
+  const sponsor = opts.sponsor !== undefined ? opts.sponsor : (wallet?.sponsor ?? null);
+  const anchorWriter = opts.anchorWriter !== undefined ? opts.anchorWriter : (wallet?.anchors ?? null);
+
+  // Sharers' on-chain rulebooks: read from CKB and enforced on every stream.
+  const finder = opts.rulebookFinder !== undefined ? opts.rulebookFinder : (config.ledger.rulebooks ? chainRulebookFinder(makeClient(config.liquidity.ckbRpc)) : null);
+  const rulebooks = finder ? new RulebookDesk(finder, repo, log.child({ mod: "rulebooks" }), opts.rulebookRefreshMs) : null;
+  if (rulebooks) tunnels.on("session", (s) => rulebooks.attach(s));
+
+  // Public receipts: preimages for every payout, daily Merkle roots anchored on CKB.
+  const receipts = new ReceiptBook(repo, node, anchorWriter, log.child({ mod: "receipts" }), { anchorEveryMs: config.ledger.anchorEveryMs, backfillEveryMs: opts.backfillEveryMs });
+  receipts.start();
   const liquidity = opts.hub
     ? new LiquidityDesk(opts.hub, repo, log.child({ mod: "liquidity" }), {
       ...DEFAULT_LIQUIDITY,
@@ -109,7 +130,7 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
     settleWaitMs: opts.localviewSettleMs ?? 3_000,
   });
 
-  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, log: log.child({ mod: "api" }) });
+  const api = createApi({ config, repo, tunnels, fiber: node, topups, paymaster, localview, receipts, log: log.child({ mod: "api" }) });
   const apiServer = createAdaptorServer({ fetch: api.fetch }) as http.Server;
   tunnels.attach(apiServer, "/tunnel");
 
@@ -129,8 +150,9 @@ export async function startGateway(config: GatewayConfig, node: GatewayNode, log
   const proxyPort = await listen(proxyServer, config.proxy.port, config.proxy.host);
 
   return {
-    config, db, repo, tunnels, paymaster, meter, topups, localview, liquidity, apiServer, proxyServer, apiPort, proxyPort,
+    config, db, repo, tunnels, paymaster, meter, topups, localview, liquidity, rulebooks, receipts, apiServer, proxyServer, apiPort, proxyPort,
     async close() {
+      receipts.stop();
       // Settle in-flight payments while sessions are still up (to deliver the paid hint), then disconnect.
       await paymaster.close();
       tunnels.close();

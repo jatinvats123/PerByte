@@ -57,7 +57,8 @@ const Env = z.object({
   PERBYTE_HUB_FEE_PPM: z.coerce.number().int().min(0).max(100_000).default(1000),
   /** Private key file of the testnet wallet that sponsors new sharers' channel deposits. */
   PERBYTE_SPONSOR_KEY_FILE: z.string().optional(),
-  PERBYTE_SPONSOR_CKB: z.coerce.number().int().min(0).max(1000).default(200),
+  /** Covers fnn's ~100 CKB channel-accept deposit plus the sharer's ~97 CKB rulebook cell. */
+  PERBYTE_SPONSOR_CKB: z.coerce.number().int().min(0).max(1000).default(300),
   PERBYTE_SPONSOR_DAILY_CAP: z.coerce.number().int().min(0).max(1000).default(20),
   /** CKB node RPC used for sponsorship transactions; defaults to CCC's public testnet endpoint. */
   PERBYTE_CKB_RPC: z.string().url().optional(),
@@ -73,6 +74,10 @@ const Env = z.object({
   PERBYTE_SANDBOX_BYTES_PER_DAY: z.coerce.number().int().min(0).default(40 * 1024 * 1024),
   /** Most bytes one LocalView page fetch may return. */
   PERBYTE_LOCALVIEW_MAX_BYTES: z.coerce.number().int().min(64 * 1024).max(16 * 1024 * 1024).default(4 * 1024 * 1024),
+  /** Read sharers' rulebook cells from CKB and enforce them. Default: on in production. */
+  PERBYTE_RULEBOOKS: z.enum(["0", "1"]).optional(),
+  /** Minutes between receipt-root anchors (needs the operator wallet, PERBYTE_SPONSOR_KEY_FILE); 0 = off. */
+  PERBYTE_ANCHOR_EVERY_MIN: z.coerce.number().int().min(0).max(1440).default(60),
   PERBYTE_LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error"]).default("info"),
 });
 
@@ -132,6 +137,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       sandboxFetchesPerDay: e.PERBYTE_SANDBOX_FETCHES_PER_DAY,
       sandboxBytesPerDay: e.PERBYTE_SANDBOX_BYTES_PER_DAY,
       maxBytes: e.PERBYTE_LOCALVIEW_MAX_BYTES,
+    },
+    ledger: {
+      rulebooks: e.PERBYTE_RULEBOOKS ? e.PERBYTE_RULEBOOKS === "1" : e.PERBYTE_ENV === "production",
+      anchorEveryMs: e.PERBYTE_ANCHOR_EVERY_MIN * 60_000,
     },
     logLevel: e.PERBYTE_LOG_LEVEL,
   };

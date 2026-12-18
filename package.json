@@ -23,7 +23,9 @@
     "dev:traffic": "tsx scripts/traffic.ts",
     "nodes:start:wsl:local": "wsl.exe -d docker-desktop -- sh -c \"PERBYTE_NODES='sharer wallet' sh /mnt/host/c/Users/jatin/seeker/hacksss/perbyte/scripts/start-nodes.sh\"",
     "nodes:identity": "tsx scripts/node-identity.ts",
-    "deploy": "tsx scripts/deploy.ts"
+    "deploy": "tsx scripts/deploy.ts",
+    "sharer:rules": "tsx scripts/publish-rulebook.ts",
+    "verify": "tsx scripts/verify.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

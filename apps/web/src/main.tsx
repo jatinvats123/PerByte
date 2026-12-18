@@ -20,6 +20,7 @@ const router = createBrowserRouter([
       { path: "/", element: <Landing /> },
       // App screens load on demand; the landing page ships in the first bundle.
       { path: "/share", lazy: async () => ({ Component: (await import("./routes/Share.tsx")).Share }) },
+      { path: "/live", lazy: async () => ({ Component: (await import("./routes/Live.tsx")).Live }) },
       { path: "/localview", lazy: async () => ({ Component: (await import("./routes/LocalView.tsx")).LocalView }) },
       { path: "/buyers", lazy: async () => ({ Component: (await import("./routes/Buyers.tsx")).Buyers }) },
       { path: "/buyers/apply", lazy: async () => ({ Component: (await import("./routes/Apply.tsx")).Apply }) },

@@ -2,7 +2,7 @@
 // starts an AgentSession on welcome, and reconnects with capped exponential backoff.
 import WebSocket from "ws";
 import { FiberClient } from "@perbyte/fiber";
-import { PROTOCOL_VERSION, encodeMessage, parseGatewayMessage, type SharingSettings } from "@perbyte/protocol";
+import { PROTOCOL_VERSION, encodeMessage, parseGatewayMessage, type LockScript, type SharingSettings } from "@perbyte/protocol";
 import { AGENT_VERSION, type AgentConfig } from "../config.ts";
 import type { AgentStore } from "../store.ts";
 import type { Logger } from "../log.ts";
@@ -14,6 +14,8 @@ export type ConnectionState = "idle" | "connecting" | "connected" | "rejected" |
 export interface TunnelIdentity {
   fiberPubkey: string;
   token: string;
+  /** The Fiber node's funding lock (from node_info); its rulebook cell lives under it. */
+  lock?: LockScript;
 }
 
 export class TunnelClient {
@@ -70,6 +72,8 @@ export class TunnelClient {
         token: this.identity.token,
         capabilities: ["connect", "fetch"],
         client: "agent",
+        // The node's own funding lock: where the gateway looks for this sharer's rulebook cell.
+        ...(this.identity.lock ? { wallet: { lock: this.identity.lock } } : {}),
       }));
     });
 

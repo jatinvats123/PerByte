@@ -5,9 +5,13 @@
   "description": "Sharer agent <-> gateway tunnel protocol, tick accounting and policy matching for PerByte.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./rulebook": "./src/rulebook.ts",
+    "./receipts": "./src/receipts.ts",
+    "./bytes": "./src/bytes.ts"
   },
   "dependencies": {
-    "zod": "^4.1.0"
+    "zod": "^4.1.0",
+    "@noble/hashes": "^2.5.0"
   }
 }

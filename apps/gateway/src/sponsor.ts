@@ -7,17 +7,32 @@ import fs from "node:fs";
 import { ccc } from "@ckb-ccc/core";
 import type { LockScript } from "@perbyte/protocol";
 import type { Sponsor } from "./liquidity.ts";
+import { chainAnchorWriter, makeClient, type AnchorWriter } from "./chain.ts";
 
-export function loadSponsor(keyFile: string, ckbRpc: string | null): Sponsor {
+/** The operator's testnet wallet: sponsors sharers' deposits and anchors receipt roots. */
+export function loadOperatorWallet(keyFile: string, ckbRpc: string | null): { sponsor: Sponsor; anchors: AnchorWriter } {
   const key = fs.readFileSync(keyFile, "utf8").trim().replace(/^0x/, "");
   if (!/^[0-9a-f]{64}$/i.test(key)) throw new Error(`${keyFile}: expected a 64-hex-char CKB private key`);
-  const client = ckbRpc ? new ccc.ClientPublicTestnet({ url: ckbRpc }) : new ccc.ClientPublicTestnet();
+  const client = makeClient(ckbRpc);
   const signer = new ccc.SignerCkbPrivateKey(client, "0x" + key);
-  let lastSend: Promise<unknown> = Promise.resolve();
+  // Every transaction from this wallet runs one at a time so two never pick the same input cells.
+  let last: Promise<unknown> = Promise.resolve();
+  const queue = <T>(job: () => Promise<T>): Promise<T> => {
+    const next = last.catch(() => {}).then(job);
+    last = next;
+    return next;
+  };
+  return { sponsor: makeSponsor(client, signer, queue), anchors: chainAnchorWriter(client, signer, queue) };
+}
+
+export function loadSponsor(keyFile: string, ckbRpc: string | null): Sponsor {
+  return loadOperatorWallet(keyFile, ckbRpc).sponsor;
+}
+
+function makeSponsor(client: ccc.Client, signer: ccc.SignerCkbPrivateKey, queue: <T>(job: () => Promise<T>) => Promise<T>): Sponsor {
   return {
-    // Sends run one at a time so two never pick the same input cells.
     send(lock: LockScript, shannons: bigint) {
-      const job = lastSend.catch(() => {}).then(async () => {
+      return queue(async () => {
         const tx = ccc.Transaction.from({
           outputs: [{ lock: { codeHash: lock.code_hash, hashType: lock.hash_type, args: lock.args }, capacity: shannons }],
           outputsData: ["0x"],
@@ -26,8 +41,6 @@ export function loadSponsor(keyFile: string, ckbRpc: string | null): Sponsor {
         await tx.completeFeeBy(signer, 1000);
         return signer.sendTransaction(tx);
       });
-      lastSend = job;
-      return job;
     },
     async waitCommitted(txHash: string, timeoutMs: number) {
       const res = await client.waitTransaction(txHash, 0, timeoutMs, 2_000);

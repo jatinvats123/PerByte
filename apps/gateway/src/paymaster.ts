@@ -154,8 +154,10 @@ export class Paymaster {
     const latencyMs = Date.now() - started;
     if (result.status === "Success") {
       const fee = hexToBigInt(result.fee);
-      this.db.prepare("UPDATE payouts SET status = 'success', fee = ?, latency_ms = ?, settled_at = ? WHERE payment_hash = ?")
-        .run(fee.toString(), latencyMs, Date.now(), p.paymentHash);
+      // The preimage is the receipt: proof the sharer's node released it, so it was paid. If fnn's
+      // answer lacks it, the receipt book fetches it from get_payment shortly after.
+      this.db.prepare("UPDATE payouts SET status = 'success', fee = ?, latency_ms = ?, settled_at = ?, preimage = ?, country = ? WHERE payment_hash = ?")
+        .run(fee.toString(), latencyMs, Date.now(), result.payment_preimage ?? null, session.country ?? null, p.paymentHash);
       session.earned += p.amount;
       this.stats.paid += 1;
       this.stats.latencyMs.push(latencyMs);

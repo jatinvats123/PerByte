@@ -177,7 +177,7 @@ export class LocalView {
       throw new LocalViewError("fetch_failed", (err as Error).message, 502);
     }
     const firstByteMs = Date.now() - started;
-    const streamRow = this.repo.openStream({ sessionId: session.id, buyerId, host: checked.host, port: 443, category });
+    const streamRow = this.repo.openStream({ sessionId: session.id, buyerId, host: checked.host, port: 443, category, sharerPubkey: session.pubkey, rulebook: session.rulebook?.outPoint ?? null });
     if (!sandbox) this.meter.track(buyerId, stream, streamRow);
 
     const chunks: Buffer[] = [];

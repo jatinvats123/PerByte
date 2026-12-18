@@ -10,6 +10,8 @@ interface FakeInvoice {
   currency: string;
   status: "Open" | "Paid" | "Expired" | "Cancelled";
   expiresAt: number;
+  /** Like fnn: hash = sha256(preimage), and a payer learns the preimage when the payment settles. */
+  preimage: string;
 }
 
 export class FakeFiberNetwork {
@@ -44,9 +46,10 @@ export class FakeFiberNetwork {
         return [];
       },
       async newInvoice(p: { amount: Hex; currency: string; expiry?: Hex }) {
-        const hash = ("0x" + crypto.randomBytes(32).toString("hex")) as Hash256;
+        const preimage = crypto.randomBytes(32);
+        const hash = ("0x" + crypto.createHash("sha256").update(preimage).digest("hex")) as Hash256;
         const expiry = p.expiry ? Number(hexToBigInt(p.expiry)) : 3600;
-        net.invoices.set(hash, { owner: name, amount: hexToBigInt(p.amount), currency: p.currency, status: "Open", expiresAt: Date.now() + expiry * 1000 });
+        net.invoices.set(hash, { owner: name, amount: hexToBigInt(p.amount), currency: p.currency, status: "Open", expiresAt: Date.now() + expiry * 1000, preimage: "0x" + preimage.toString("hex") });
         return { invoice_address: invoiceString(hash), invoice: { currency: p.currency, amount: p.amount, data: { timestamp: toHex(Date.now()), payment_hash: hash, attrs: [] } } } as never;
       },
       async parseInvoice(invoice: string) {
@@ -85,7 +88,8 @@ export class FakeFiberNetwork {
       async getPayment(hash: Hash256) {
         const pay = net.payments.get(hash);
         if (!pay) throw new FiberRpcError(name, "get_payment", -32000, "payment not found", null);
-        return { payment_hash: hash, status: pay.status, failed_error: pay.error ?? null, fee: "0x0", created_at: "0x0", last_updated_at: "0x0" } as never;
+        const preimage = pay.status === "Success" ? net.invoices.get(hash)?.preimage ?? null : null;
+        return { payment_hash: hash, payment_preimage: preimage, status: pay.status, failed_error: pay.error ?? null, fee: "0x0", created_at: "0x0", last_updated_at: "0x0" } as never;
       },
     };
   }

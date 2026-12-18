@@ -68,6 +68,8 @@ export interface Status {
   totalBytes: number;
   lastPaymentMs: number | null;
   jobs: Job[];
+  /** The sharer's rules as a CKB cell the gateway must obey (see rulebook.ts in the protocol). */
+  rulebook: { state: "waiting" | "publishing" | "published" | "needs_ckb" | "error"; outPoint: string | null; txHash: string | null; detail: string | null };
   log: string[];
 }
 

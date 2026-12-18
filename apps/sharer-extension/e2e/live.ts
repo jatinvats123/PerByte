@@ -9,6 +9,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
+import { ccc } from "@ckb-ccc/core";
+import { chainOutputs, runVerify } from "../../../scripts/verify.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const GATEWAY = (process.env.LIVE_GATEWAY ?? "").replace(/\/$/, "");
@@ -30,7 +32,8 @@ try {
   const popup = await browser.newPage();
   await popup.goto(`chrome-extension://${id}/popup.html`);
   type S = { phase: string; pubkey: string | null; address: string | null; hub: { connected: boolean }; liquidity: { state: string | null; detail: string | null; sponsorTx: string | null; fundingTx: string | null };
-    channel: { state: string; localShannons: string } | null; ticksPaid: number; earnedShannons: string; settings: { enabled: boolean }; log: string[] };
+    channel: { state: string; localShannons: string } | null; ticksPaid: number; earnedShannons: string; settings: { enabled: boolean }; log: string[];
+    rulebook: { state: string; outPoint: string | null; txHash: string | null; detail: string | null } };
   const status = () => popup.evaluate(() => chrome.runtime.sendMessage({ target: "offscreen", type: "status" })) as Promise<S>;
   let s = await status();
   for (let i = 0; i < 120 && !s?.pubkey; i++) { await sleep(1000); s = await status(); }
@@ -59,6 +62,26 @@ try {
   if (!me) throw new Error("gateway does not list a ready browser sharer");
   log(`gateway routes it as ${me.country} (${me.network ?? "network unknown"}, verified=${me.verified})`);
 
+  // F3: the extension writes its rules as a CKB cell under its own key; the gateway must pick it up.
+  const tR = Date.now();
+  let lastRb = "";
+  for (;;) {
+    s = await status();
+    const line = `rules: ${s.rulebook.state}${s.rulebook.detail ? ` (${s.rulebook.detail})` : ""}${s.rulebook.txHash ? ` tx ${s.rulebook.txHash.slice(0, 14)}…` : ""}`;
+    if (line !== lastRb) { log(line); lastRb = line; }
+    if (s.rulebook.state === "published") break;
+    if (s.rulebook.state === "needs_ckb" || Date.now() - tR > 6 * 60_000) throw new Error(`rulebook not published: ${line}`);
+    await sleep(3000);
+  }
+  results.rulebookCell = s.rulebook.outPoint;
+  for (let i = 0; ; i++) {
+    const liveSummary = (await (await fetch(`${GATEWAY}/api/live`)).json()) as { sharers: { sharer: string; rulebook: { outPoint: string; rules: unknown } | null }[] };
+    const mine = liveSummary.sharers.find((x) => x.sharer === s.pubkey);
+    if (mine?.rulebook?.outPoint === s.rulebook.outPoint) { log("gateway enforces the on-chain rules:", JSON.stringify(mine.rulebook.rules)); break; }
+    if (i > 40) throw new Error("gateway did not pick up the rulebook cell within 2 minutes");
+    await sleep(3000);
+  }
+
   const before = await status();
   const fetches = [];
   for (const url of PAGES) {
@@ -77,6 +100,28 @@ try {
   results.channelLocalCkb = after.channel ? Number(BigInt(after.channel.localShannons)) / 1e8 : null;
   log(`ticks paid this session ${after.ticksPaid}; earned total ${results.earnedCkb} CKB; channel balance on the sharer side ${results.channelLocalCkb} CKB`);
   ok = fetches.every((f) => f.status === 200) && after.ticksPaid > 0;
+
+  // Anchor today's receipt root on CKB (operator), then verify the whole ledger independently.
+  const admin = JSON.parse(fs.readFileSync(path.resolve(here, "../../../data/deploy.json"), "utf8")).adminToken as string;
+  await sleep(20_000); // let preimages and payouts settle before the cut-off
+  const anchor = (await (await fetch(`${GATEWAY}/api/admin/anchor`, { method: "POST", headers: { Authorization: `Bearer ${admin}` } })).json()) as { skipped: boolean; txHash?: string; count?: number; reason?: string; message?: string };
+  log("anchor", JSON.stringify(anchor));
+  results.anchor = anchor;
+  if (anchor.txHash) {
+    for (let i = 0; i < 100; i++) {
+      const a = ((await (await fetch(`${GATEWAY}/api/live`)).json()) as { anchors: { txHash: string; status: string }[] }).anchors.find((x) => x.txHash === anchor.txHash);
+      if (a?.status === "committed") break;
+      if (a?.status === "failed") throw new Error("anchor tx failed");
+      await sleep(5000);
+    }
+  }
+  const report = await runVerify({
+    getJson: async (p) => (await fetch(GATEWAY + p)).json(),
+    txOutputs: chainOutputs(new ccc.ClientPublicTestnet()),
+    log: (l) => log("verify", l),
+  });
+  results.verify = { ok: report.ok, receipts: `${report.receipts.ok}/${report.receipts.total}`, anchors: `${report.anchors.ok}/${report.anchors.total}`, streams: `${report.streams.ok}/${report.streams.underRulebook} of ${report.streams.total}`, bad: [...report.receipts.bad, ...report.anchors.bad, ...report.streams.bad].slice(0, 5) };
+  ok = ok && report.ok;
   await popup.screenshot({ path: path.join(here, "live-popup.png"), fullPage: true });
   results.lastLog = after.log.slice(0, 12);
 } catch (err) {

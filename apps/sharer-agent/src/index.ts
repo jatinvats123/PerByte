@@ -59,7 +59,8 @@ prune();
 const pruneTimer = setInterval(prune, 3_600_000);
 pruneTimer.unref();
 
-const tunnel = new TunnelClient(config, { fiberPubkey: pubkey, token }, fiber, store, () => store.settings(config.timezone), log.child({ mod: "tunnel" }));
+const lock = info.default_funding_lock_script ? { code_hash: info.default_funding_lock_script.code_hash, hash_type: info.default_funding_lock_script.hash_type, args: info.default_funding_lock_script.args } : undefined;
+const tunnel = new TunnelClient(config, { fiberPubkey: pubkey, token, lock }, fiber, store, () => store.settings(config.timezone), log.child({ mod: "tunnel" }));
 tunnel.start();
 
 const ui = createUiApi({ config, store, tunnel, fiber, pubkey });

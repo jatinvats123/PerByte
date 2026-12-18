@@ -14,6 +14,18 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import crypto from "node:crypto";
 import { LocalViewError, type LocalView } from "../localview.ts";
 import { maskIp, networkName } from "../exit.ts";
+import { decodeRulebook, utcDay, utcDayStart } from "@perbyte/protocol";
+import type { ReceiptBook } from "../receipts.ts";
+import type { AnchorRow, ReceiptRow } from "../repo.ts";
+
+const EXPLORER = "https://testnet.explorer.nervos.org";
+const publicReceipt = (r: ReceiptRow) => ({
+  paymentHash: r.payment_hash, preimage: r.preimage, amount: r.amount, fee: r.fee ?? "0", sharer: r.sharer_pubkey,
+  country: r.country, seq: r.seq, latencyMs: r.latency_ms, settledAt: r.settled_at,
+});
+const publicAnchor = (a: AnchorRow) => ({
+  day: a.day, upTo: a.up_to, count: a.count, total: a.total, root: a.root, txHash: a.tx_hash, status: a.status, createdAt: a.created_at,
+});
 
 export interface ApiDeps {
   config: GatewayConfig;
@@ -23,6 +35,7 @@ export interface ApiDeps {
   topups: TopupDesk;
   paymaster: Paymaster;
   localview?: LocalView;
+  receipts?: ReceiptBook;
   log: Logger;
 }
 
@@ -64,7 +77,7 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<{ ok: true; da
   return { ok: true, data: r.data };
 }
 
-export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, log }: ApiDeps) {
+export function createApi({ config, repo, tunnels, fiber, topups, paymaster, localview, receipts, log }: ApiDeps) {
   // Sandbox visitors are told apart by a salted hash of their address (never stored in clear).
   const visitorSalt = crypto.randomBytes(16).toString("hex");
   const visitorOf = (c: Context): string => {
@@ -124,6 +137,81 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
         paused: s.paused,
       })),
     });
+  });
+
+  // ── Public ledger: receipts, anchors, rulebooks (anyone can check them: npm run verify) ──
+  // Hosts are published only as a keyed hash: enough to group a sharer's streams, not to read them.
+  const hostKey = crypto.createHash("sha256").update(`perbyte-host:${config.adminToken ?? "development"}`).digest();
+  const hostHash = (h: string) => crypto.createHmac("sha256", hostKey).update(h.toLowerCase()).digest("hex").slice(0, 24);
+  const page = (v: string | undefined, max: number, def: number) => Math.min(max, Math.max(1, Number(v) || def));
+
+  app.get("/api/live", (c) => {
+    const t = repo.receiptTotals();
+    const online = tunnels.list();
+    return c.json({
+      hashAlgorithm: "sha256",
+      explorer: EXPLORER,
+      totals: {
+        receipts: t.receipts, amount: t.amount.toString(), fees: t.fees.toString(), sharers: t.sharers,
+        awaitingPreimage: t.pending, first: t.first, last: t.last,
+      },
+      receipts: repo.recentReceipts(page(c.req.query("limit"), 200, 50)).map(publicReceipt),
+      anchors: repo.anchors(30).map(publicAnchor),
+      anchoring: { enabled: config.ledger.anchorEveryMs > 0 && !!receipts, everyMinutes: config.ledger.anchorEveryMs / 60_000 },
+      streams: repo.streamTotals(),
+      sharers: online.map((s) => ({
+        sharer: s.pubkey,
+        country: s.country,
+        client: s.info.client,
+        lockArgs: s.info.wallet?.lock.args ?? null,
+        rulebook: s.rulebook ? { outPoint: s.rulebook.outPoint, rules: s.rulebook.rules } : null,
+      })),
+    });
+  });
+
+  /** Every receipt, oldest first. ?day=yyyymmdd for one UTC day; page with ?after=<settledAt>:<paymentHash>. */
+  app.get("/api/live/receipts", (c) => {
+    const limit = page(c.req.query("limit"), 5000, 1000);
+    const dayQ = c.req.query("day");
+    let from: number | undefined;
+    let to: number | undefined;
+    if (dayQ) {
+      if (!/^\d{8}$/.test(dayQ)) return c.json({ error: "bad_day" }, 400);
+      const d = Number(dayQ);
+      from = Date.UTC(Math.floor(d / 10000), Math.floor(d / 100) % 100 - 1, d % 100);
+      to = from + 86_400_000 - 1;
+    }
+    const upTo = Number(c.req.query("upTo"));
+    if (Number.isFinite(upTo) && upTo > 0) to = Math.min(to ?? upTo, upTo);
+    const afterQ = c.req.query("after");
+    const m = afterQ ? /^(\d+):(0x[0-9a-fA-F]{64})$/.exec(afterQ) : null;
+    const rows = repo.receipts({ from, to, after: m ? { at: Number(m[1]), hash: m[2]! } : null, limit });
+    const last = rows[rows.length - 1];
+    return c.json({ receipts: rows.map(publicReceipt), next: rows.length === limit && last ? `${last.settled_at}:${last.payment_hash}` : null });
+  });
+
+  /** Closed streams with the rulebook cell each ran under. No buyers; hosts as keyed hashes. */
+  app.get("/api/live/streams", (c) => {
+    const limit = page(c.req.query("limit"), 5000, 1000);
+    const rows = repo.publicStreams(Number(c.req.query("after")) || 0, limit);
+    const last = rows[rows.length - 1];
+    return c.json({
+      streams: rows.map((s) => ({ id: s.id, sharer: s.sharer_pubkey, category: s.category, openedAt: s.opened_at, closedAt: s.closed_at, bytes: s.bytes, rulebook: s.rulebook, host: hostHash(s.host) })),
+      next: rows.length === limit && last ? String(last.id) : null,
+    });
+  });
+
+  app.get("/api/live/rulebooks", (c) => c.json({
+    rulebooks: repo.rulebooks().map((r) => ({ outPoint: r.out_point, sharer: r.sharer_pubkey, lockArgs: r.lock_args, data: r.data, rules: decodeRulebook(r.data), firstSeenAt: r.first_seen_at })),
+  }));
+
+  app.get("/api/live/proof/:hash", (c) => {
+    if (!receipts) return c.json({ error: "not_enabled" }, 404);
+    const hash = c.req.param("hash");
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return c.json({ error: "bad_hash" }, 400);
+    const p = receipts.proof(hash.toLowerCase());
+    if (!p) return c.json({ error: "not_found", message: "No receipt with that payment hash." }, 404);
+    return c.json({ ...p, anchor: p.anchor ? publicAnchor(p.anchor) : null });
   });
 
   // ── LocalView ────────────────────────────────────────────────────────────
@@ -303,6 +391,19 @@ export function createApi({ config, repo, tunnels, fiber, topups, paymaster, loc
       buyerBalances: repo.totalBuyerBalances().toString(),
     });
   });
+  /** Anchors a day's receipt root now (default: today so far). */
+  admin.post("/anchor", async (c) => {
+    if (!receipts) return c.json({ error: "not_enabled" }, 404);
+    const q = c.req.query("day");
+    const day = q && /^\d{8}$/.test(q) ? Number(q) : utcDay(Date.now());
+    try {
+      // A past day is anchored whole: its cut-off is the day's last millisecond, not now.
+      return c.json(await receipts.anchor(day, Math.min(Date.now(), utcDayStart(day) + 86_400_000 - 1)));
+    } catch (err) {
+      return c.json({ error: "anchor_failed", message: (err as Error).message }, 502);
+    }
+  });
+
   app.route("/api/admin", admin);
 
   return app;

@@ -48,6 +48,12 @@ function render(s: Status) {
   }
   const shareText = !s.settings.enabled ? "switched off" : s.phase !== "connected" ? esc(s.detail ?? s.phase) : s.paused ? `paused: ${s.pauseReason}` : `live · ${s.session ? ckb(BigInt(s.session.pricePerTickShannons)) : "?"} CKB per ${s.session ? mib(s.session.tickBytes) : "1"} MiB`;
   step("share", sharing ? "done" : s.settings.enabled ? "busy" : "todo", shareText);
+  const rb = s.rulebook;
+  const rulesText = rb.state === "published"
+    ? `the gateway must obey them · ${txLink(rb.txHash!, "rules cell")}`
+    : rb.state === "publishing" ? `publishing${rb.txHash ? " · " + txLink(rb.txHash, "tx") : ""}`
+    : esc(rb.detail ?? rb.state.replace("_", " "));
+  step("rules", rb.state === "published" ? "done" : rb.state === "error" || rb.state === "needs_ckb" ? "fail" : s.settings.enabled ? "busy" : "todo", rulesText);
 
   $("earned").textContent = ckb(s.earnedShannons);
   $("today").textContent = mib(s.todayBytes);

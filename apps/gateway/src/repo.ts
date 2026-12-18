@@ -51,6 +51,15 @@ export interface NewBuyer {
 
 export const API_KEY_PREFIX = "pb_test_";
 
+export interface ReceiptRow {
+  payment_hash: string; preimage: string; amount: string; fee: string | null; sharer_pubkey: string;
+  country: string | null; seq: number; latency_ms: number | null; settled_at: number;
+}
+export interface AnchorRow {
+  id: number; day: number; up_to: number; count: number; total: string; root: string;
+  tx_hash: string | null; status: string; error: string | null; created_at: number;
+}
+
 export class Repo {
   constructor(readonly db: Db) {}
 
@@ -216,10 +225,17 @@ export class Repo {
   }
 
   // ── Streams ────────────────────────────────────────────────────────────────
-  openStream(s: { sessionId: string; buyerId: string; host: string; port: number; category: string }, now = Date.now()): number {
-    const r = this.db.prepare("INSERT INTO streams (session_id, buyer_id, host, port, category, opened_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(s.sessionId, s.buyerId, s.host, s.port, s.category, now);
+  openStream(s: { sessionId: string; buyerId: string; host: string; port: number; category: string; sharerPubkey?: string; rulebook?: string | null }, now = Date.now()): number {
+    const r = this.db.prepare("INSERT INTO streams (session_id, buyer_id, host, port, category, opened_at, sharer_pubkey, rulebook) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(s.sessionId, s.buyerId, s.host, s.port, s.category, now, s.sharerPubkey ?? null, s.rulebook ?? null);
     return Number(r.lastInsertRowid);
+  }
+
+  /** Bytes of a sharer's streams opened since `since` and closed by `now` (what a daily cap counts). */
+  bytesServed(pubkey: string, since: number, now = Date.now()): number {
+    const r = this.db.prepare("SELECT COALESCE(SUM(bytes_up + bytes_down), 0) AS b FROM streams WHERE sharer_pubkey = ? AND opened_at >= ? AND closed_at IS NOT NULL AND closed_at <= ?")
+      .get(pubkey, since, now) as { b: number };
+    return Number(r.b);
   }
 
   closeStream(id: number, bytesUp: number, bytesDown: number, reason: string, now = Date.now()) {
@@ -279,6 +295,84 @@ export class Repo {
   payoutsSince(sessionId: string, since: number, limit = 20): { payment_hash: string; amount: string; fee: string | null; latency_ms: number | null; settled_at: number | null }[] {
     return this.db.prepare("SELECT payment_hash, amount, fee, latency_ms, settled_at FROM payouts WHERE session_id = ? AND status = 'success' AND created_at >= ? ORDER BY created_at LIMIT ?")
       .all(sessionId, since, limit) as never;
+  }
+
+  // ── Receipts, rulebooks, anchors (public ledger) ─────────────────────────────
+  setPreimage(paymentHash: string, preimage: string) {
+    this.db.prepare("UPDATE payouts SET preimage = ? WHERE payment_hash = ?").run(preimage, paymentHash);
+  }
+
+  /** Settled payouts that have no preimage recorded yet (paid before receipts existed). */
+  payoutsMissingPreimage(limit: number): string[] {
+    return (this.db.prepare("SELECT payment_hash FROM payouts WHERE status = 'success' AND preimage IS NULL ORDER BY settled_at LIMIT ?").all(limit) as { payment_hash: string }[]).map((r) => r.payment_hash);
+  }
+
+  /** Receipts settled in [from, to], oldest first, `after` = "settledAt:paymentHash" cursor. */
+  /** Settled payouts up to `upTo` whose preimage is still missing (an anchor must wait for them). */
+  missingPreimagesUpTo(upTo: number): number {
+    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'success' AND preimage IS NULL AND settled_at <= ?").get(upTo) as { n: number }).n);
+  }
+
+  receipts(o: { from?: number; to?: number; after?: { at: number; hash: string } | null; limit: number }): ReceiptRow[] {
+    const from = o.from ?? 0;
+    const to = o.to ?? Number.MAX_SAFE_INTEGER;
+    const a = o.after ?? { at: -1, hash: "" };
+    return this.db.prepare(`SELECT payment_hash, preimage, amount, fee, sharer_pubkey, country, seq, latency_ms, settled_at FROM payouts
+      WHERE status = 'success' AND preimage IS NOT NULL AND settled_at >= ? AND settled_at <= ? AND (settled_at > ? OR (settled_at = ? AND payment_hash > ?))
+      ORDER BY settled_at, payment_hash LIMIT ?`).all(from, to, a.at, a.at, a.hash, o.limit) as never;
+  }
+
+  recentReceipts(limit: number): ReceiptRow[] {
+    return this.db.prepare(`SELECT payment_hash, preimage, amount, fee, sharer_pubkey, country, seq, latency_ms, settled_at FROM payouts
+      WHERE status = 'success' AND preimage IS NOT NULL ORDER BY settled_at DESC, payment_hash DESC LIMIT ?`).all(limit) as never;
+  }
+
+  receiptTotals(): { receipts: number; amount: bigint; fees: bigint; sharers: number; pending: number; first: number | null; last: number | null } {
+    const r = this.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(CAST(amount AS INTEGER)), 0) AS a, COALESCE(SUM(CAST(COALESCE(fee, '0') AS INTEGER)), 0) AS f,
+      COUNT(DISTINCT sharer_pubkey) AS s, MIN(settled_at) AS first, MAX(settled_at) AS last FROM payouts WHERE status = 'success' AND preimage IS NOT NULL`).get() as { n: number; a: number | bigint; f: number | bigint; s: number; first: number | null; last: number | null };
+    const pending = this.db.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'success' AND preimage IS NULL").get() as { n: number };
+    return { receipts: Number(r.n), amount: BigInt(r.a), fees: BigInt(r.f), sharers: Number(r.s), pending: Number(pending.n), first: r.first, last: r.last };
+  }
+
+  receipt(paymentHash: string): ReceiptRow | null {
+    return (this.db.prepare(`SELECT payment_hash, preimage, amount, fee, sharer_pubkey, country, seq, latency_ms, settled_at FROM payouts
+      WHERE payment_hash = ? AND status = 'success' AND preimage IS NOT NULL`).get(paymentHash) as ReceiptRow | undefined) ?? null;
+  }
+
+  recordRulebook(r: { outPoint: string; pubkey: string; lockArgs: string; data: string }, now = Date.now()) {
+    this.db.prepare("INSERT OR IGNORE INTO rulebooks (out_point, sharer_pubkey, lock_args, data, first_seen_at) VALUES (?, ?, ?, ?, ?)").run(r.outPoint, r.pubkey, r.lockArgs, r.data, now);
+  }
+
+  rulebooks(): { out_point: string; sharer_pubkey: string; lock_args: string; data: string; first_seen_at: number }[] {
+    return this.db.prepare("SELECT out_point, sharer_pubkey, lock_args, data, first_seen_at FROM rulebooks ORDER BY first_seen_at DESC").all() as never;
+  }
+
+  /** Streams for the public ledger: no buyer, the host only as a keyed hash. */
+  publicStreams(afterId: number, limit: number): { id: number; sharer_pubkey: string | null; category: string; opened_at: number; closed_at: number | null; bytes: number; rulebook: string | null; host: string }[] {
+    return this.db.prepare(`SELECT id, sharer_pubkey, category, opened_at, closed_at, bytes_up + bytes_down AS bytes, rulebook, host FROM streams
+      WHERE id > ? AND closed_at IS NOT NULL ORDER BY id LIMIT ?`).all(afterId, limit) as never;
+  }
+
+  streamTotals(): { streams: number; underRulebook: number } {
+    const r = this.db.prepare("SELECT COUNT(*) AS n, COUNT(rulebook) AS r FROM streams WHERE closed_at IS NOT NULL").get() as { n: number; r: number };
+    return { streams: Number(r.n), underRulebook: Number(r.r) };
+  }
+
+  insertAnchor(a: { day: number; upTo: number; count: number; total: bigint; root: string }, now = Date.now()): number {
+    return Number(this.db.prepare("INSERT INTO anchors (day, up_to, count, total, root, status, created_at) VALUES (?, ?, ?, ?, ?, 'sending', ?)")
+      .run(a.day, a.upTo, a.count, a.total.toString(), a.root, now).lastInsertRowid);
+  }
+
+  updateAnchor(id: number, u: { txHash?: string; status: "sending" | "committed" | "failed"; error?: string }) {
+    this.db.prepare("UPDATE anchors SET tx_hash = COALESCE(?, tx_hash), status = ?, error = ? WHERE id = ?").run(u.txHash ?? null, u.status, u.error ?? null, id);
+  }
+
+  anchors(limit = 60): AnchorRow[] {
+    return this.db.prepare("SELECT id, day, up_to, count, total, root, tx_hash, status, error, created_at FROM anchors ORDER BY id DESC LIMIT ?").all(limit) as never;
+  }
+
+  latestAnchor(day: number): AnchorRow | null {
+    return (this.db.prepare("SELECT id, day, up_to, count, total, root, tx_hash, status, error, created_at FROM anchors WHERE day = ? AND status != 'failed' ORDER BY id DESC LIMIT 1").get(day) as AnchorRow | undefined) ?? null;
   }
 
   /** The built-in buyer that LocalView's free sandbox bills to (the operator pays its sharers). */

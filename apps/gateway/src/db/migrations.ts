@@ -191,4 +191,44 @@ export const MIGRATIONS: { id: number; name: string; sql: string }[] = [
       CREATE INDEX localview_created ON localview_fetches(created_at);
     `,
   },
+  {
+    id: 4,
+    name: "receipts, rulebooks and anchors",
+    sql: `
+      -- The preimage the gateway learned when a payout settled: the receipt's proof of payment.
+      ALTER TABLE payouts ADD COLUMN preimage TEXT;
+      -- The sharer's verified exit country when it was paid.
+      ALTER TABLE payouts ADD COLUMN country TEXT;
+      CREATE INDEX payouts_settled ON payouts(status, settled_at);
+
+      -- The on-chain rulebook cell (tx_hash:index) a stream was routed under, if the sharer has one.
+      ALTER TABLE streams ADD COLUMN rulebook TEXT;
+      ALTER TABLE streams ADD COLUMN sharer_pubkey TEXT;
+      CREATE INDEX streams_sharer ON streams(sharer_pubkey, closed_at);
+
+      -- Every rulebook cell the gateway has read, as it was on chain.
+      CREATE TABLE rulebooks (
+        out_point     TEXT PRIMARY KEY,
+        sharer_pubkey TEXT NOT NULL,
+        lock_args     TEXT NOT NULL,
+        data          TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL
+      );
+
+      -- Merkle roots of each day's receipts, anchored in a CKB cell by the operator wallet.
+      CREATE TABLE anchors (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        day         INTEGER NOT NULL,
+        up_to       INTEGER NOT NULL,
+        count       INTEGER NOT NULL,
+        total       TEXT NOT NULL,
+        root        TEXT NOT NULL,
+        tx_hash     TEXT,
+        status      TEXT NOT NULL CHECK (status IN ('sending','committed','failed')),
+        error       TEXT,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX anchors_day ON anchors(day, id);
+    `,
+  },
 ];

@@ -69,10 +69,14 @@ services:
       PERBYTE_HUB_FEE_PPM: ${PERBYTE_HUB_FEE_PPM:-1000}
       # Optional testnet sponsorship of new sharers' channel deposits (key file inside the data volume).
       PERBYTE_SPONSOR_KEY_FILE: ${PERBYTE_SPONSOR_KEY_FILE:-}
-      PERBYTE_SPONSOR_CKB: ${PERBYTE_SPONSOR_CKB:-200}
+      PERBYTE_SPONSOR_CKB: ${PERBYTE_SPONSOR_CKB:-300}
       PERBYTE_SPONSOR_DAILY_CAP: ${PERBYTE_SPONSOR_DAILY_CAP:-20}
       # Tunnels arrive through Caddy: the sharer's address is in X-Forwarded-For (used to verify its exit).
       PERBYTE_TRUST_PROXY: "1"
+      # Public ledger: sharers' rulebook cells are read from CKB and enforced; the operator wallet
+      # (the sponsor key) anchors each day's receipt root in a CKB cell this often.
+      PERBYTE_RULEBOOKS: "1"
+      PERBYTE_ANCHOR_EVERY_MIN: ${PERBYTE_ANCHOR_EVERY_MIN:-60}
     volumes:
       - gateway-data:/app/data
       - caddy-data:/certs:ro

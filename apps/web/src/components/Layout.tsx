@@ -13,6 +13,7 @@ export function Logo({ className }: { className?: string }) {
 
 const nav = [
   { to: "/localview", label: "LocalView", short: "LocalView" },
+  { to: "/live", label: "Receipts", short: "Receipts" },
   { to: "/share", label: "Share bandwidth", short: "Share" },
   { to: "/buyers", label: "For businesses", short: "Businesses" },
   { to: "/buyer", label: "Buyer console", short: "Console" },

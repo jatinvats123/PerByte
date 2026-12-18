@@ -167,8 +167,11 @@ test("buyer traffic flows through a sharer, every tick is paid, and the buyer is
     "gateway payout rows match ticks the agent saw paid");
   assert.equal(gw.paymaster.stats.failed, 0);
   assert.equal(store.totals().paidTicks, s.ledger.ticksPaid, "agent earnings log matches");
-  const overview = await call("GET", "/api/admin/overview", undefined, ADMIN);
-  assert.equal(overview.json.payouts.paid, s.ledger.ticksPaid, "operator overview counts every paid tick");
+  // A prepaid tick can settle between reads: compare the overview with the agent at the same moment.
+  const overview = await until(async () => {
+    const o = await call("GET", "/api/admin/overview", undefined, ADMIN);
+    return o.json.payouts.paid === s.ledger.ticksPaid ? o : null;
+  }, "operator overview counts every paid tick");
   assert.equal(overview.json.payouts.amount, String(BigInt(s.ledger.ticksPaid) * 1_000_000n), "and the CKB paid out");
   assert.equal(overview.json.liquidity.ok, true, "gateway channel balances readable");
 

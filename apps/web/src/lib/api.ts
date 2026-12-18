@@ -202,6 +202,11 @@ export const gateway = {
   rotateKey: (key: string) => request<{ apiKey: string; prefix: string }>(GATEWAY, "POST", "/api/buyer/keys/rotate", { token: key }),
   createTopup: (key: string, amount: bigint) => request<Topup>(GATEWAY, "POST", "/api/buyer/topups", { token: key, body: { amount: amount.toString() } }),
   topup: (key: string, hash: string) => request<Topup>(GATEWAY, "GET", `/api/buyer/topups/${hash}`, { token: key }),
+  live: {
+    summary: () => request<LiveSummary>(GATEWAY, "GET", "/api/live"),
+    receipts: (q: string) => request<{ receipts: LiveReceipt[]; next: string | null }>(GATEWAY, "GET", `/api/live/receipts?${q}`),
+    proof: (hash: string) => request<LiveProof>(GATEWAY, "GET", `/api/live/proof/${hash}`),
+  },
   localview: {
     countries: () => request<{ countries: LocalViewCountry[]; pricePerMiB: string; maxBytes: number }>(GATEWAY, "GET", "/api/localview/countries"),
     usage: () => request<{ fetches: number; bytes: number; limits: { fetches: number; bytes: number } }>(GATEWAY, "GET", "/api/localview/usage"),
@@ -285,3 +290,25 @@ export const agent = {
   wallet: () => request<AgentWallet>(AGENT, "GET", "/api/wallet"),
   eventsUrl: `${AGENT}/api/events`,
 };
+
+// ── Public ledger (/live) ────────────────────────────────────────────────────
+export interface LiveReceipt {
+  paymentHash: string; preimage: string; amount: string; fee: string; sharer: string;
+  country: string | null; seq: number; latencyMs: number | null; settledAt: number;
+}
+export interface LiveAnchor { day: number; upTo: number; count: number; total: string; root: string; txHash: string | null; status: string; createdAt: number }
+export interface LiveRules { nodeId: string; dailyCapMiB: number; allowedHours: number[]; utcOffsetMin: number; blockedCategories: string[] }
+export interface LiveSummary {
+  hashAlgorithm: string;
+  explorer: string;
+  totals: { receipts: number; amount: string; fees: string; sharers: number; awaitingPreimage: number; first: number | null; last: number | null };
+  receipts: LiveReceipt[];
+  anchors: LiveAnchor[];
+  anchoring: { enabled: boolean; everyMinutes: number };
+  streams: { streams: number; underRulebook: number };
+  sharers: { sharer: string; country: string; client: string; lockArgs: string | null; rulebook: { outPoint: string; rules: LiveRules } | null }[];
+}
+export interface LiveProof {
+  receipt: { paymentHash: string; preimage: string; amount: string; sharer: string; settledAt: number };
+  day: number; index: number; proof: { hash: string; side: "left" | "right" }[]; root: string; anchor: LiveAnchor | null;
+}

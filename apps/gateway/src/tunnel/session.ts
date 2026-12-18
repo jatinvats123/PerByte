@@ -2,6 +2,7 @@
 // meters every payload byte independently of the agent (PayGuard), which is what the
 // gateway trusts when deciding which of the agent's invoices to pay.
 import type { HopHint } from "@perbyte/fiber";
+import type { Rulebook } from "@perbyte/protocol";
 import { Duplex } from "node:stream";
 import { EventEmitter } from "node:events";
 import type WebSocket from "ws";
@@ -53,6 +54,12 @@ export interface ExitInfo {
   org: string | null;
   city: string | null;
   verified: boolean;
+}
+
+export interface ActiveRulebook {
+  /** "0x<tx hash>:<index>" of the cell. */
+  outPoint: string;
+  rules: Rulebook;
 }
 
 export interface SessionInfo {
@@ -125,6 +132,10 @@ export class SharerSession extends EventEmitter<SessionEvents> {
   liquidity: LiquidityState = "ready";
   /** Route hints for paying this sharer (its last hop is a private channel from the hub). */
   hopHints: HopHint[] = [];
+  /** The sharer's on-chain rulebook (rulebooks.ts), when it has published one for this node. */
+  rulebook: ActiveRulebook | null = null;
+  /** Why the on-chain rulebook refuses a stream for `category` now, or null; set with `rulebook`. */
+  rulebookCheck: ((category: Category) => string | null) | null = null;
   private alive = true;
   closed = false;
   private readonly parked: { streamId: number; buf: Buffer; cb: (err?: Error | null) => void }[] = [];
@@ -168,6 +179,7 @@ export class SharerSession extends EventEmitter<SessionEvents> {
    */
   accepts(category: Category): boolean {
     if (this.closed || this.liquidity !== "ready" || this.streams.size >= this.settings.maxStreams || this.settings.blockedCategories.includes(category)) return false;
+    if (this.rulebookCheck?.(category)) return false;
     if (!this.paused) return true;
     return this.pauseReason === "unpaid" && this.pausedAt !== null && Date.now() - this.pausedAt < this.terms.cutoffMs;
   }
