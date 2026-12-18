@@ -2,7 +2,7 @@
 
 **Share the home internet you aren't using and get paid for every megabyte, about a second after it moves, over [Fiber Network](https://www.fiber.world/).**
 
-[Live site](https://52-65-209-103.sslip.io) · [Demo video](https://youtu.be/TF2HQ_bbHcU) · [Try LocalView](https://52-65-209-103.sslip.io/localview) · [Receipts](https://52-65-209-103.sslip.io/live) · [Live pilot numbers](https://52-65-209-103.sslip.io/network) · [What's not proven yet](NOT-VERIFIED.md)
+[Live site](https://52-65-209-103.sslip.io) · [Demo video](https://youtu.be/TF2HQ_bbHcU) · [Try LocalView](https://52-65-209-103.sslip.io/localview) · [Receipts](https://52-65-209-103.sslip.io/live) · [Live pilot numbers](https://52-65-209-103.sslip.io/network)
 
 Built by **Team Code Hackers** for the *Show Me the Use Case* Fiber hackathon. Everything runs on CKB and Fiber **testnet**.
 
